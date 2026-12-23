@@ -257,6 +257,27 @@ test("a card can be hidden and restored, and hidden cards are listed at the bott
   assert.equal(page.el("hiddenBar").hidden, true);
 });
 
+test("the dashboard shows a switch hint above the cards only when the extension suggests a seat", async () => {
+  // 没有建议：提示条不显示
+  const none = await renderDashboard({ tools: { snapshot, quota } });
+  assert.equal(none.el("switchHint").hidden, true);
+  assert.equal(none.text("switchHint"), "");
+  // 有建议：额度来源顶部一行，写明换到哪个席位、哪个窗口还剩多少；卡片照常
+  const switchTo = { source: "glm-plan@cfe60f39", label: "BigModel Coding Plan 2", window: { zh: "5h", en: "5h" }, percentRemaining: 0.804, resetAt: null };
+  const page = await renderDashboard({ tools: { snapshot, quota: quotaWith({ switchTo }) } });
+  assert.equal(page.el("switchHint").hidden, false);
+  assert.equal(page.text("switchHint"), "建议换到 BigModel Coding Plan 2：它的 5h 窗口还剩 80%。在输入框的模型选择器里切换即可。");
+  assert.equal(cards(page).length, 4);
+  const english = await renderDashboard({ tools: { snapshot: { ...snapshot, locale: "en" }, quota: quotaWith({ switchTo }) }, locale: "en-US" });
+  assert.equal(english.text("switchHint"), "Consider switching to BigModel Coding Plan 2: its 5h window still has 80% left. Switch in the composer's model picker.");
+  // 席位名里的 HTML 不被执行：它是用户在 ZCode 里起的 provider 名字，一律当文字
+  const hostile = await renderDashboard({ tools: { snapshot, quota: quotaWith({ switchTo: { ...switchTo, label: "<img src=x onerror=alert(1)>" } }) } });
+  assert.equal(page.find("switchHint", (node) => node.tagName === "IMG").length, 0);
+  assert.match(hostile.text("switchHint"), /^建议换到 <img src=x onerror=alert\(1\)>：/);
+  // 建议里的席位名缺失：不显示
+  assert.equal((await renderDashboard({ tools: { snapshot, quota: quotaWith({ switchTo: { window: { zh: "5h" } } }) } })).el("switchHint").hidden, true);
+});
+
 test("hiding every card leaves a notice and the restore bar", async () => {
   const all = quota.results.map((result) => result.source);
   const page = await renderDashboard({ tools: { snapshot, quota: quotaWith({ hidden: all }) } });

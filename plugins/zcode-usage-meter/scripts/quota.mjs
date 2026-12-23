@@ -173,5 +173,54 @@ export function createQuotaService({ fetch: fetchImpl = globalThis.fetch, now = 
       const own = instances.find((item) => item.provider === provider && (item.providerId === providerId || (tag && item.tag === tag)));
       return latest.get(own?.id ?? provider.id);
     },
+    // 当前会话席位对应的那条 provider 规则（建议换席位时要拿它的 providerId 去对模型列表）。
+    seatProviderIdOf: (providerId) => {
+      const provider = classifyProvider(providerId, rules, providers)?.provider;
+      const own = provider && instances.find((item) => item.provider === provider && item.providerId === providerId);
+      return own?.providerId ?? (provider ? providerId : null);
+    },
+    // 同一来源下的其它席位（不含自己）：{ id, label, providerId, result }。providerId 可能缺失（手动填的 key 没有对应规则）。
+    siblingsOf: (sourceId) => instances
+      .filter((item) => item.id !== sourceId && item.provider.id === String(sourceId ?? "").split("@")[0])
+      .map((item) => ({ id: item.id, label: item.label, providerId: item.providerId, result: latest.get(item.id) })),
   };
 }
+
+// ── 建议换席位 ──
+// 当前席位的某个窗口快用完（剩余 ≤ LOW），而同一来源下有另一个席位：同一个窗口剩余明显更多（至少多 margin），
+// 并且能提供当前会话在用的模型。满足时返回那个席位，否则返回 null。
+// 只有「同来源、同窗口」的席位才有可比性，所以不同来源（如 DeepSeek 余额）不参与。
+export const SWITCH_LOW = 0.2;
+export const SWITCH_MARGIN = 0.2;
+// 剩余比例是小数，0.35 − 0.15 这类相减会差一点点（0.1999…）；比较时留一点容差，免得刚好达标的席位被判成不够。
+const EPSILON = 1e-9;
+
+const lowestWindow = (result) => (result?.windows ?? [])
+  .filter((window) => Number.isFinite(window.percentRemaining))
+  .reduce((worst, window) => (window.percentRemaining < worst.percentRemaining ? window : worst), { percentRemaining: Infinity });
+
+// 窗口对得上：短名相同（5h / 周），没有短名时退回全名。
+const sameWindow = (a, b) => a && b && (a.short?.zh && b.short?.zh ? a.short.zh === b.short.zh : a.label?.zh === b.label?.zh);
+
+// models：models.list 的返回（{ providerId, modelId } 的数组）；modelId：当前会话用的模型。
+// 拿不到模型列表或当前模型时不知道候选席位能不能跑，这时不给建议（宁可不提示，也不提示一个切过去会失败的席位）。
+export function seatToSwitchTo({ current, siblings, modelId, models }) {
+  if (!modelId || !Array.isArray(models)) return null;
+  if (!current?.ok || current.stale) return null;
+  const low = lowestWindow(current);
+  if (!(low.percentRemaining <= SWITCH_LOW + EPSILON)) return null;
+  for (const sibling of siblings ?? []) {
+    // 只看别的席位：列表里混进当前席位自己时跳过。
+    if (!sibling || sibling.id === current.source) continue;
+    const result = sibling.result;
+    if (!result?.ok || result.stale) continue;
+    const window = (result.windows ?? []).find((item) => sameWindow(item, low));
+    if (!window || !(window.percentRemaining - low.percentRemaining >= SWITCH_MARGIN - EPSILON)) continue;
+    // 候选席位没有对应的 provider 规则（手动填的 key）时，说不清它的模型叫什么，不建议。
+    if (!sibling.providerId) continue;
+    if (!models.some((model) => model.modelId === modelId && model.providerId === sibling.providerId)) continue;
+    return { source: sibling.id, label: sibling.label, window: low.short ?? low.label, percentRemaining: window.percentRemaining, resetAt: window.resetAt ?? null };
+  }
+  return null;
+}
+

@@ -223,6 +223,8 @@ const chinese = {
   noQuota: "额度 —",
   staleLegend: "*为缓存值",
   open: "点击打开用量面板 →",
+  // 建议换席位：席位名、窗口名、那个席位在这个窗口的剩余百分比
+  switchSeat: (label, window, left) => `↷ 建议换到 ${label}（${window} 剩余 ${left}%）`,
   openTokens: "点击打开 Token 面板 →",
   // 合计行之后是子代理行：只在确有子代理且数据可用时出现；并入时合计行写明口径。
   tokenRows: (view) => [
@@ -256,6 +258,7 @@ const english = {
   noQuota: "Quota —",
   staleLegend: "*cached",
   open: "Open usage dashboard →",
+  switchSeat: (label, window, left) => `↷ Switch to ${label} (${window} ${left}% left)`,
   openTokens: "Open token dashboard →",
   tokenRows: (view) => [
     `Turn in ${count(view.turn?.inputTokens)} · out ${count(view.turn?.outputTokens)} · cached ${count(view.turn?.cacheReadTokens)} (${hitRate(view.turn?.cacheHitRate)})`,
@@ -284,16 +287,27 @@ function composeCard(layouts, headline, open) {
   return [...chosen, "", open].join("\n");
 }
 
-// 会话悬浮卡片：一行当前席位的额度（带各窗口的剩余比例，不写来源名）+ 空行 + 引导行。轮次 / 速率 / 首字在面板里看。
-// 超过 200 字符时依次让出：备注 → stale 图例（额度数字始终保留），最后把这一行截到放得下。
+// 「建议换席位」一行：当前席位的某个窗口快用完，另一个席位同一个窗口还剩多少。只是一句提示，切换要在模型选择器里手动做。
+function switchRow(suggestion, copy) {
+  if (!suggestion?.label) return null;
+  const { lang } = copy;
+  const window = suggestion.window?.[lang] ?? "";
+  const left = wholePercent(suggestion.percentRemaining);
+  return copy.switchSeat(suggestion.label, window, left);
+}
+
+// 会话悬浮卡片：一行当前席位的额度（带各窗口的剩余比例，不写来源名），有建议时加一行「建议换席位」，再加空行与引导行。
+// 轮次 / 速率 / 首字在面板里看。超过 200 字符时依次让出：建议行 → 备注 → stale 图例（额度数字始终保留），最后把额度行截到放得下。
 export function sessionTooltipText(view, copy) {
-  const lines = [
+  const quotaLines = [
     quotaRow(view, copy),
     quotaRow(view, copy, { note: false }),
     quotaRow(view, copy, { note: false, legend: false }),
   ];
-  const chosen = lines.find((line) => fitsCard([line], copy.open)) ?? lines[2].slice(0, TOOLTIP_MAX - copy.open.length - 2);
-  return composeCard([[chosen]], chosen, copy.open);
+  const suggestion = switchRow(view.switchTo, copy);
+  const withSuggestion = suggestion && fitsCard([quotaLines[0], suggestion], copy.open) ? [quotaLines[0], suggestion] : null;
+  const chosen = withSuggestion ?? [quotaLines.find((line) => fitsCard([line], copy.open)) ?? quotaLines[2].slice(0, TOOLTIP_MAX - copy.open.length - 2)];
+  return composeCard([chosen], chosen[0], copy.open);
 }
 
 // Token 卡片：本轮、会话、会话合计；放不下时自下而上让出行。

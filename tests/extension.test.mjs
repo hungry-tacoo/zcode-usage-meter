@@ -36,7 +36,7 @@ const twoSeats = {
 const session = (sessionId) => ({ sessionId, workspace: "ws", isDraft: false, focused: true });
 const GLM = { providerId: "account:bigmodel-individual-coding-plan", modelId: "glm-5.4" };
 
-async function setup(t, { version = "4.2.1", locale = "zh-CN", visible = ["sess-a"], fx = null, settings = {}, config = providerConfig, context = {}, hidden = null, respond = null } = {}) {
+async function setup(t, { version = "4.2.1", locale = "zh-CN", visible = ["sess-a"], fx = null, settings = {}, config = providerConfig, context = {}, hidden = null, respond = null, models: modelList = [{ providerId: "account:bigmodel-individual-coding-plan", modelId: "glm-5.4" }] } = {}) {
   const root = mkdtempSync(join(tmpdir(), "usage-hub-ext-"));
   mkdirSync(join(root, "app.asar"));
   writeFileSync(join(root, "app.asar", "package.json"), JSON.stringify({ version }));
@@ -77,6 +77,8 @@ async function setup(t, { version = "4.2.1", locale = "zh-CN", visible = ["sess-
   const opened = [];
   const settingsUpdates = [];
   const contexts = { ...context };
+  const contextInputs = [];
+  const modelCalls = { list: null };
   const handlers = {};
   const values = { dataRoot, ...settings };
   const ctx = {
@@ -99,8 +101,19 @@ async function setup(t, { version = "4.2.1", locale = "zh-CN", visible = ["sess-
       visibleSessions: async () => visible.map(session),
       onDidChange(listener) { handlers.sessions = listener; },
     },
-    context: { get: async (sessionId) => contexts[sessionId] ?? null },
-    models: { onDidGenerate(listener) { handlers.generate = listener; } },
+    // 照真实宿主的行为：入参是 { sessionId }，返回 { sessionId, modelSelection }；传裸的 id 会被宿主拒掉。
+    context: {
+      get: async (input) => {
+        contextInputs.push(input);
+        const modelSelection = contexts[input?.sessionId] ?? null;
+        return modelSelection ? { sessionId: input.sessionId, modelSelection } : null;
+      },
+    },
+    // 各 provider 提供的模型（models.list）；默认只有会话在用的那个 provider 有 GLM-5.4。记下调用次数。
+    models: {
+      onDidGenerate(listener) { handlers.generate = listener; },
+      list: async () => { modelCalls.list++; return modelList; },
+    },
     commands: { register(id, run) { commands.set(id, run); } },
     views: { register(id, view) { views.set(id, view); }, open: async (id, scope) => { opened.push({ id, scope }); } },
   };
@@ -109,7 +122,7 @@ async function setup(t, { version = "4.2.1", locale = "zh-CN", visible = ["sess-
   // 等后台的刷新（设置变化后的重新配置、定时器触发的那一轮）跑完
   const settle = async () => { for (let i = 0; i < 6; i++) await new Promise((resolve) => setImmediate(resolve)); };
   return {
-    ctx, updates, warnings, commands, views, opened, settingsUpdates, contexts, handlers, values, calls, intervals, last, settle,
+    ctx, updates, warnings, commands, views, opened, settingsUpdates, contexts, contextInputs, modelCalls, handlers, values, calls, intervals, last, settle,
     generate: (sessionId, phase, rate, extra = {}) => handlers.generate({
       sessionId, workspace: "ws", requestId: extra.requestId ?? "req-1", model: extra.model ?? { providerId: "deepseek", modelId: "deepseek-chat" },
       phase, outputTokensPerSecond: rate, ...extra,
@@ -253,10 +266,65 @@ test("the compact chip setting tightens the chip for an enlarged interface font"
   assert.ok(chipWidth(h.last("sess-a").text) * 13 / 12 <= 128);
 });
 
+test("context.get is called the way the host requires and the session's model is remembered", async (t) => {
+  // 上游一直传的是裸的会话 id，宿主要的是 { sessionId }，所以这个调用从第一天起就在失败
+  // （日志里每次启动一条 "session context unavailable context.get: Invalid input: expected object, received string"）。
+  const h = await setup(t, {
+    fx: seededDb(), context: { "sess-a": { providerId: "account:bigmodel-individual-coding-plan", modelId: "glm-5.4" } },
+    settings: { bigmodelApiKey: "manual-glm" }, respond: (url) => (url.includes("bigmodel") ? glmTwo(38, 9) : null),
+  });
+  // 上下文生效：不发任何生成事件，胶囊也是当前席位的额度
+  assert.equal(h.last("sess-a").text, "🟢5h 62% 🟢周 91%");
+  assert.deepEqual(h.contextInputs, [{ sessionId: "sess-a" }]);
+  assert.ok(!h.warnings.some((message) => /session context/.test(message)), h.warnings.join("\n"));
+});
+
+test("the session's model decides which seat is worth switching to", async (t) => {
+  const respond = (url, init) => (url.includes("bigmodel") ? (init.headers.Authorization === "Bearer key-b" ? glmTwo(38, 9) : glmTwo(95, 10)) : null);
+  // 会话在席位 A（5 小时窗口剩 5%），席位 B 剩 62%。
+  const both = await setup(t, {
+    fx: seededDb(), config: twoSeats, respond,
+    context: { "sess-a": { providerId: "seat-a", modelId: "glm-5.4" } },
+    models: [{ providerId: "seat-a", modelId: "glm-5.4" }, { providerId: "seat-b", modelId: "glm-5.4" }, { providerId: "seat-b", modelId: "glm-5.3" }],
+  });
+  assert.equal(both.last("sess-a").text, "🔴5h 5% 🟢周 90%");
+  // 悬停卡片：额度一行 + 建议一行 + 引导行
+  assert.equal(both.last("sess-a").tooltip, "5小时 剩余5% · 本周 剩余90%\n↷ 建议换到 BigModel Coding Plan（5h 剩余 62%）\n\n点击打开用量面板 →");
+  const quota = await both.tools().quota.run({}, { view: { sessionId: "sess-a" } });
+  assert.equal(quota.switchTo.source, quota.results[1].source);
+  assert.deepEqual([quota.switchTo.label, quota.switchTo.window, quota.switchTo.percentRemaining, quota.switchTo.resetAt], ["BigModel Coding Plan", { zh: "5h", en: "5h" }, 0.62, null]);
+  // 模型列表只拉一次（一分钟内复用）
+  const before = both.modelCalls.list;
+  await both.tools().quota.run({}, { view: { sessionId: "sess-a" } });
+  assert.equal(both.modelCalls.list, before);
+
+  // 席位 B 不能跑当前模型：不建议
+  const noModel = await setup(t, {
+    fx: seededDb(), config: twoSeats, respond,
+    context: { "sess-a": { providerId: "seat-a", modelId: "glm-5.4" } },
+    models: [{ providerId: "seat-a", modelId: "glm-5.4" }, { providerId: "seat-b", modelId: "glm-5.3" }],
+  });
+  assert.equal(noModel.last("sess-a").tooltip, "5小时 剩余5% · 本周 剩余90%\n\n点击打开用量面板 →");
+  assert.equal((await noModel.tools().quota.run({}, { view: { sessionId: "sess-a" } })).switchTo, null);
+
+  // 模型列表拿不到：不建议（宁可不提示，也不提示一个切过去会失败的席位）
+  const noModels = await setup(t, { fx: seededDb(), config: twoSeats, respond, context: { "sess-a": { providerId: "seat-a", modelId: "glm-5.4" } }, models: null });
+  assert.equal((await noModels.tools().quota.run({}, { view: { sessionId: "sess-a" } })).switchTo, null);
+
+  // 当前席位额度还充裕：不建议
+  const roomy = await setup(t, {
+    fx: seededDb(), config: twoSeats, respond: (url) => (url.includes("bigmodel") ? glmTwo(38, 9) : null),
+    context: { "sess-a": { providerId: "seat-a", modelId: "glm-5.4" } },
+    models: [{ providerId: "seat-a", modelId: "glm-5.4" }, { providerId: "seat-b", modelId: "glm-5.4" }],
+  });
+  assert.equal((await roomy.tools().quota.run({}, { view: { sessionId: "sess-a" } })).switchTo, null);
+  assert.equal(roomy.last("sess-a").tooltip, "5小时 剩余62% · 本周 剩余91%\n\n点击打开用量面板 →");
+});
+
 test("two seats of one plan: the chip follows the session's seat and the panel tool lists both", async (t) => {
   const h = await setup(t, {
     fx: seededDb(), config: twoSeats,
-    context: { "sess-a": { model: { providerId: "seat-b", modelId: "glm-5.4" } } },
+    context: { "sess-a": { providerId: "seat-b", modelId: "glm-5.4" } },
     respond: (url, init) => (url.includes("bigmodel") ? (init.headers.Authorization === "Bearer key-b" ? glmTwo(38, 9) : glmTwo(80, 40)) : null),
   });
   // 两个席位各用自己的 Key 查了一次
@@ -272,7 +340,7 @@ test("two seats of one plan: the chip follows the session's seat and the panel t
   assert.deepEqual([quota.currentSource, quota.providerKnown, quota.hidden], ["glm-plan", true, []]);
   // 会话切到席位 A：胶囊跟着换（不发新请求，用的是各自已有的结果）
   const callsBefore = h.calls.length;
-  h.contexts["sess-a"] = { model: { providerId: "seat-a", modelId: "glm-5.4" } };
+  h.contexts["sess-a"] = { providerId: "seat-a", modelId: "glm-5.4" };
   await h.switchTo(["sess-a"]);
   assert.equal(h.last("sess-a").text, "🟠5h 20% 🟢周 60%");
   assert.equal(h.calls.length, callsBefore);
@@ -423,7 +491,7 @@ test("context.get supplies the current provider when the database has no rows", 
   const fx = createUsageDb();
   const h = await setup(t, { fx });
   assert.doesNotMatch(h.last("sess-a").text, /¥/);
-  h.contexts["sess-a"] = { model: { providerId: "deepseek", modelId: "deepseek-chat" } };
+  h.contexts["sess-a"] = { providerId: "deepseek", modelId: "deepseek-chat" };
   await h.switchTo(["sess-a", "sess-b"]);
   assert.match(h.last("sess-a").text, /^0 轮 · — tok\/s$/);
 });

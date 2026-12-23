@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
-import { createQuotaService } from "../plugins/zcode-usage-meter/scripts/quota.mjs";
+import { createQuotaService, seatToSwitchTo, SWITCH_LOW, SWITCH_MARGIN } from "../plugins/zcode-usage-meter/scripts/quota.mjs";
 
 const URLS = {
   "deepseek": "https://api.deepseek.com/user/balance",
@@ -271,6 +271,101 @@ test("a cache entry whose key is gone is dropped instead of breaking the refresh
   const [result] = await gone.service.refresh(["opencode-go"]);
   assert.deepEqual([result.ok, result.error, result.source], [false, "no-key", "opencode-go"]);
   assert.equal(gone.calls.length, 0);
+});
+
+// ── 建议换席位 ──
+// 一个席位的额度结果：5 小时窗口和本周窗口各剩多少。
+const win = (name, shortZh, shortEn, percentRemaining, total) => ({
+  label: { zh: name === "5h" ? "5小时" : "本周", en: name === "5h" ? "5-hour" : "weekly" }, short: { zh: shortZh, en: shortEn },
+  percentUsed: 100 - percentRemaining * 100, percentRemaining, remaining: Math.round(total * percentRemaining), total, resetAt: null,
+});
+const seatResult = (source, label, five, weekly) => ({ ok: true, source, label, kind: "quota", fetchedAt: 1_000_000, windows: [win("5h", "5h", "5h", five, 2000), win("周", "周", "wk", weekly, 10000)] });
+const seat = (source, label, providerId, five, weekly, extra = {}) => ({ id: source, label, providerId, result: { ...seatResult(source, label, five, weekly), ...extra } });
+const GLM_A = "seat-a", GLM_B = "seat-b";
+
+test("a seat that is running out is switched to a sibling with much more left in the same window", () => {
+  const current = seatResult("glm-plan@a", "A", 0.1, 0.9);
+  const siblings = [seat("glm-plan@b", "B", GLM_B, 0.8, 0.95)];
+  const models = [{ providerId: GLM_A, modelId: "glm-5.4" }, { providerId: GLM_B, modelId: "glm-5.4" }];
+  assert.deepEqual(seatToSwitchTo({ current, siblings, modelId: "glm-5.4", models }), { source: "glm-plan@b", label: "B", window: { zh: "5h", en: "5h" }, percentRemaining: 0.8, resetAt: null });
+});
+
+test("no switch is suggested while the current seat still has room", () => {
+  const models = [{ providerId: GLM_B, modelId: "glm-5.4" }];
+  // 5 小时窗口还剩 21%（阈值 20% 以上）：不提示
+  assert.equal(seatToSwitchTo({ current: seatResult("glm-plan@a", "A", SWITCH_LOW + 0.01, 0.9), siblings: [seat("glm-plan@b", "B", GLM_B, 1, 1)], modelId: "glm-5.4", models }), null);
+  // 刚好 20%：提示
+  assert.ok(seatToSwitchTo({ current: seatResult("glm-plan@a", "A", SWITCH_LOW, 0.9), siblings: [seat("glm-plan@b", "B", GLM_B, 1, 1)], modelId: "glm-5.4", models }));
+});
+
+test("no switch is suggested when the sibling is only slightly better off, or worse", () => {
+  const current = seatResult("glm-plan@a", "A", 0.15, 0.9);
+  const models = [{ providerId: GLM_B, modelId: "glm-5.4" }];
+  // 另一个席位同一个窗口只多 19 个百分点（不到 20）：不值得切
+  assert.equal(seatToSwitchTo({ current, siblings: [seat("glm-plan@b", "B", GLM_B, 0.15 + SWITCH_MARGIN - 0.01, 0.9)], modelId: "glm-5.4", models }), null);
+  // 刚好多 20 个百分点：值得切
+  assert.ok(seatToSwitchTo({ current, siblings: [seat("glm-plan@b", "B", GLM_B, 0.35, 0.9)], modelId: "glm-5.4", models }));
+  // 另一个席位在别的窗口充裕，但快用完的这个窗口一样紧：不切（按最紧的窗口比）
+  assert.equal(seatToSwitchTo({ current: seatResult("glm-plan@a", "A", 0.9, 0.1), siblings: [seat("glm-plan@b", "B", GLM_B, 1, 0.15)], modelId: "glm-5.4", models }), null);
+  // 两个席位都快用完
+  assert.equal(seatToSwitchTo({ current: seatResult("glm-plan@a", "A", 0.05, 0.1), siblings: [seat("glm-plan@b", "B", GLM_B, 0.05, 0.08)], modelId: "glm-5.4", models }), null);
+});
+
+test("no switch is suggested unless the sibling can serve the model the session is using", () => {
+  const current = seatResult("glm-plan@a", "A", 0.1, 0.9);
+  const b = seat("glm-plan@b", "B", GLM_B, 0.9, 0.95);
+  // 席位 B 不提供 GLM-5.4：切过去会用不了
+  assert.equal(seatToSwitchTo({ current, siblings: [b], modelId: "glm-5.4", models: [{ providerId: GLM_A, modelId: "glm-5.4" }, { providerId: GLM_B, modelId: "glm-5.3" }] }), null);
+  // 不知道当前会话用什么模型，或拿不到模型列表：不给建议，宁可不提示也不提示一个切过去会失败的
+  assert.equal(seatToSwitchTo({ current, siblings: [b], modelId: null, models: [{ providerId: GLM_B, modelId: "glm-5.4" }] }), null);
+  assert.equal(seatToSwitchTo({ current, siblings: [b], modelId: "glm-5.4", models: null }), null);
+  assert.equal(seatToSwitchTo({ current, siblings: [b], modelId: "glm-5.4" }), null);
+  // 席位没有对应的 provider（手动填的 key）：说不清它的模型叫什么
+  assert.equal(seatToSwitchTo({ current, siblings: [seat("glm-plan", "Manual", null, 0.9, 0.95)], modelId: "glm-5.4", models: [{ providerId: GLM_B, modelId: "glm-5.4" }] }), null);
+});
+
+test("no switch is suggested from stale or failed numbers", () => {
+  const models = [{ providerId: GLM_A, modelId: "glm-5.4" }, { providerId: GLM_B, modelId: "glm-5.4" }];
+  const current = seatResult("glm-plan@a", "A", 0.1, 0.9);
+  // 当前席位的数字是缓存值（这次没查到）：可能已经不准
+  assert.equal(seatToSwitchTo({ current: { ...current, stale: true }, siblings: [seat("glm-plan@b", "B", GLM_B, 0.9, 0.95)], modelId: "glm-5.4", models }), null);
+  // 候选席位的数字是缓存值或查询失败
+  assert.equal(seatToSwitchTo({ current, siblings: [seat("glm-plan@b", "B", GLM_B, 0.9, 0.95, { stale: true })], modelId: "glm-5.4", models }), null);
+  assert.equal(seatToSwitchTo({ current, siblings: [{ id: "glm-plan@b", label: "B", providerId: GLM_B, result: { ok: false, source: "glm-plan@b", error: "http-500" } }], modelId: "glm-5.4", models }), null);
+  // 当前席位没有结果
+  assert.equal(seatToSwitchTo({ current: undefined, siblings: [seat("glm-plan@b", "B", GLM_B, 0.9, 0.95)], modelId: "glm-5.4", models }), null);
+  assert.equal(seatToSwitchTo({ current, siblings: [], modelId: "glm-5.4", models }), null);
+});
+
+test("the first sibling that qualifies is suggested", () => {
+  const current = seatResult("glm-plan@a", "A", 0.1, 0.9);
+  const models = [{ providerId: GLM_B, modelId: "glm-5.4" }, { providerId: "seat-c", modelId: "glm-5.4" }];
+  const siblings = [seat("glm-plan@c", "C", "seat-c", 0.12, 0.9), seat("glm-plan@b", "B", GLM_B, 0.9, 0.95)];
+  assert.equal(seatToSwitchTo({ current, siblings, modelId: "glm-5.4", models }).label, "B");
+});
+
+test("a seat is never told to switch to itself", () => {
+  const current = seatResult("glm-plan@a", "A", 0.1, 0.9);
+  const models = [{ providerId: GLM_A, modelId: "glm-5.4" }, { providerId: GLM_B, modelId: "glm-5.4" }];
+  // 候选列表里混进了当前席位自己（比如以一条更新的记录出现）：不能建议「换到自己」
+  const self = seat("glm-plan@a", "A", GLM_A, 0.9, 0.95);
+  assert.equal(seatToSwitchTo({ current, siblings: [self], modelId: "glm-5.4", models }), null);
+  assert.equal(seatToSwitchTo({ current, siblings: [self, null, seat("glm-plan@b", "B", GLM_B, 0.9, 0.95)], modelId: "glm-5.4", models }).label, "B");
+});
+
+test("siblingsOf lists the other seats of the same source with their latest results", async () => {
+  const h = harness();
+  h.service.configure({ values: {}, rules: new Map([["seat-a", glmRule("seat-a", "Seat A", "key-a")], ["seat-b", glmRule("seat-b", "Seat B", "key-b")]]) });
+  h.respond("glm-plan", json(glmFlat));
+  await h.service.refresh(["glm-plan"]);
+  const a = h.service.current("seat-a");
+  assert.deepEqual(h.service.siblingsOf(a.source).map((s) => [s.id, s.label, s.providerId, s.result.ok]), [[`glm-plan@${tag("key-b")}`, "Seat B", "seat-b", true]]);
+  // 传一个不存在的席位：排除不掉任何人，返回该来源的全部席位
+  assert.equal(h.service.siblingsOf("glm-plan@cfe60f39").length, 2);
+  // 别的来源没有席位
+  assert.equal(h.service.siblingsOf("deepseek@00000000").length, 0);
+  assert.equal(h.service.seatProviderIdOf("seat-b"), "seat-b");
+  assert.equal(h.service.seatProviderIdOf("not-a-provider"), null);
 });
 
 test("the account behind the current provider picks the regional endpoint", async () => {

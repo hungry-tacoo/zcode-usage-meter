@@ -275,6 +275,36 @@ test("a quota result without detail falls back to its short text", () => {
   assert.equal(sessionTooltipText({ ...sessionView, quotas }, zh), "¥0.61\n\n点击打开用量面板 →");
 });
 
+// ── 建议换席位 ──
+const switchTo = { source: "glm-plan@1a2b3c4d", label: "BigModel Coding Plan", window: { zh: "5h", en: "5h" }, percentRemaining: 0.804, resetAt: null };
+
+test("the hover card adds one line when another seat is worth switching to", () => {
+  assert.equal(sessionTooltipText({ ...sessionView, switchTo }, zh), "5小时 剩余62% · 本周 剩余91%\n↷ 建议换到 BigModel Coding Plan（5h 剩余 80%）\n\n点击打开用量面板 →");
+  assert.equal(sessionTooltipText({ ...sessionView, switchTo }, en), "5-hour 62% left · weekly 91% left\n↷ Switch to BigModel Coding Plan (5h 80% left)\n\nOpen usage dashboard →");
+  // 没有建议、或建议里没有席位名时不加这一行
+  for (const none of [null, undefined, {}, { window: { zh: "5h" } }]) {
+    assert.equal(sessionTooltipText({ ...sessionView, switchTo: none }, zh), sessionTooltipText(sessionView, zh));
+  }
+});
+
+test("the suggestion line is the first thing the hover card gives up when space runs out", () => {
+  // 额度行很长（10 倍：中文 200 字、英文 260 字）：加上建议就超过 200 字符。额度数字始终保留（放不下就截断额度行），建议行让出。
+  const long = { ...sessionView, quotas: [{ ...sessionView.quotas[0], detail: { zh: sessionView.quotas[0].detail.zh.repeat(10), en: sessionView.quotas[0].detail.en.repeat(10) } }], switchTo };
+  for (const copy of [zh, en]) {
+    const withSuggestion = sessionTooltipText(long, copy);
+    assert.ok(withSuggestion.length <= TOOLTIP_MAX, String(withSuggestion.length));
+    assert.doesNotMatch(withSuggestion, /↷/);
+    assert.equal(withSuggestion.split("\n").length, 3);
+    assert.match(withSuggestion, /剩余62%|62% left/);
+    assert.ok(withSuggestion.endsWith(`\n\n${copy.open}`));
+  }
+  // 刚好放得下时建议行在
+  const tight = { ...sessionView, quotas: [{ ...sessionView.quotas[0], detail: { zh: "5小时 剩余62% · 本周 剩余91% · " + "很长的说明".repeat(3), en: "5-hour 62% left · weekly 91% left · " + "long note ".repeat(3) } }], switchTo };
+  const text = sessionTooltipText(tight, zh);
+  assert.match(text, /↷ 建议换到 BigModel Coding Plan/);
+  assert.ok(text.length <= TOOLTIP_MAX);
+});
+
 test("the hover card never exceeds 200 characters and always has three lines", () => {
   const long = {
     quotas: [{ ok: true, label: "GLM Coding Plan", display: { zh: "周余8%", en: "wk 8% left" }, stale: true,

@@ -106,9 +106,16 @@
   .gauge .ring .num b.tight { color: var(--warn); }
   .gauge .ring .num b.empty { color: var(--bad); }
   .gauge .ring .num small { font-size: 10px; color: var(--muted); margin-top: 2px; }
-  .gauge .cap { font-size: 12px; color: var(--muted); text-align: center; line-height: 1.35; white-space: nowrap; }
+  /* 仪表下的说明：窗口名 + 重置倒计时。面板窄时允许换行，否则两块说明比各自的位置宽、会撞在一起 */
+  .gauge .cap { font-size: 12px; color: var(--muted); text-align: center; line-height: 1.35; max-width: 100%; overflow-wrap: anywhere; }
   .gauge .cap b { color: var(--text); font-weight: 500; }
   .plan .err { color: var(--warn); font-size: 12px; padding: 6px 0 2px; }
+  /* 「建议换席位」提示条：当前席位快用完、另一个席位可换时显示在额度来源顶部。只是一句提示，切换要在模型选择器里手动做。
+     作为一段普通文字换行（不用 flex），席位名加粗 */
+  #switchHint { margin-bottom: 10px; padding: 8px 12px; border-radius: 10px; font-size: 12px; line-height: 1.6;
+    color: color-mix(in srgb, var(--warn) 82%, var(--text)); background: color-mix(in srgb, var(--warn) 12%, transparent); border: 1px solid color-mix(in srgb, var(--warn) 32%, transparent); }
+  #switchHint[hidden] { display: none; }
+  #switchHint b { font-weight: 600; color: var(--text); }
   /* 余额卡片（DeepSeek 等按量付费账户）：大字金额 + 小字充值 / 赠送拆分 */
   .plan .money { display: flex; align-items: baseline; gap: 10px; padding: 10px 0 12px; flex-wrap: wrap; }
   .plan .money b { font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--c-cache); letter-spacing: -.01em; }
@@ -153,6 +160,7 @@
 
 <section id="quotaTop" class="panel" data-full>
   <h2 data-i18n="sources">额度来源</h2>
+  <div id="switchHint" role="status" hidden></div>
   <div id="plans" class="plans"></div>
   <div id="hiddenBar" class="hiddenbar" hidden></div>
 </section>
@@ -224,6 +232,7 @@
       hideCard: "隐藏", hideTip: "隐藏这张卡片（可在额度来源底部恢复）",
       hiddenLabel: "已隐藏：", restore: "恢复", restoreAll: "全部恢复",
       allHidden: "所有额度来源都已隐藏，可在下方恢复。",
+      switchBefore: "建议换到 ", switchMid: "：它的 ", switchTail: " 窗口还剩 ", switchEnd: "。在输入框的模型选择器里切换即可。",
       noSession: "未识别到会话"
     },
     en: {
@@ -245,6 +254,7 @@
       hideCard: "Hide", hideTip: "Hide this card (restore it at the bottom of the quota section)",
       hiddenLabel: "Hidden:", restore: "Restore", restoreAll: "Restore all",
       allHidden: "All quota sources are hidden. Restore them below.",
+      switchBefore: "Consider switching to ", switchMid: ": its ", switchTail: " window still has ", switchEnd: " left. Switch in the composer's model picker.",
       noSession: "No session detected"
     }
 
@@ -507,6 +517,19 @@
     }
   }
 
+  // 「建议换席位」提示条：扩展端给出建议时显示。席位名是用户在 ZCode 里起的 provider 名字，一律用 textContent 放进去，不拼 HTML。
+  // 各段之间的空格由每条文案自己带：中文全角标点前后不留空格，英文单词之间要留。
+  function renderSwitchHint(suggestion) {
+    var hint = $("switchHint");
+    hint.replaceChildren();
+    if (!suggestion || !suggestion.label) { hint.hidden = true; return; }
+    var window = suggestion.window ? suggestion.window[language] : "";
+    hint.appendChild(document.createTextNode(t.switchBefore));
+    var name = document.createElement("b"); name.textContent = suggestion.label; hint.appendChild(name);
+    hint.appendChild(document.createTextNode(t.switchMid + window + t.switchTail + Math.round(suggestion.percentRemaining * 100) + "%" + t.switchEnd));
+    hint.hidden = false;
+  }
+
   function renderQuota(data) {
     // 数据和上一次一样就不重建（见 renderSnapshot 上面的说明）；重置倒计时跟着数据刷新一起更新
     var quotaKey = JSON.stringify([language, data]);
@@ -514,6 +537,7 @@
     lastQuotaKey = quotaKey;
     var box = $("plans");
     var bar = $("hiddenBar");
+    renderSwitchHint(data.switchTo);
     box.replaceChildren();
     bar.replaceChildren();
     bar.hidden = true;

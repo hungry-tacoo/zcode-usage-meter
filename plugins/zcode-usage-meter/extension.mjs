@@ -6,7 +6,7 @@ import { defaultDbPath } from "./scripts/db.mjs";
 import { readSessionSnapshot } from "./scripts/stats.mjs";
 import { pickCopy, quotaStatusText, sessionStatusText, sessionTooltipText } from "./scripts/format.mjs";
 import { candidateProviderConfigPaths, findProviderConfig, loadProviderRules } from "./scripts/credentials.mjs";
-import { createQuotaService } from "./scripts/quota.mjs";
+import { createQuotaService, seatToSwitchTo } from "./scripts/quota.mjs";
 
 const SLOT_ID = "usage";
 const VIEW_ID = "usage-dashboard";
@@ -120,16 +120,39 @@ export async function activate(ctx) {
     quota.configure({ values, rules: loadProviderRules(findProviderConfig(candidateProviderConfigPaths({ dataRoot }))) });
   }
 
-  // 每个可见会话一份状态：当前 provider、事件带来的实时值、库内快照。
+  // 每个可见会话一份状态：当前 provider / 模型、事件带来的实时值、库内快照。
   const sessions = new Map();
   let latestProviderId = null; // 最近一次生成 / 选中的 provider：同一额度源的不同账号可能要打不同端点
   function stateFor(sessionId) {
     let state = sessions.get(sessionId);
     if (!state) {
-      state = { providerId: null, live: null, snapshot: null };
+      state = { providerId: null, modelId: null, live: null, snapshot: null };
       sessions.set(sessionId, state);
     }
     return state;
+  }
+
+  // 各 provider 提供的模型（models.list）：判断「另一个席位能不能跑当前模型」用。一分钟拉一次，失败就当没有。
+  let models = null;
+  let modelsFetchedAt = 0;
+  async function refreshModels() {
+    if (models && Date.now() - modelsFetchedAt < 60_000) return models;
+    try {
+      models = (await ctx.models?.list?.()) ?? null;
+      modelsFetchedAt = Date.now();
+    } catch (error) {
+      warnOnce("models", error);
+      models = null;
+    }
+    return models;
+  }
+
+  // 当前席位快用完时，建议换到同一来源下另一个额度充足、且能跑当前模型的席位；没有这样的席位返回 null。
+  function switchSuggestion(state) {
+    if (!state?.providerId) return null;
+    const current = quota.current(state.providerId);
+    if (!current?.ok) return null;
+    return seatToSwitchTo({ current, siblings: quota.siblingsOf(current.source), modelId: state.modelId, models });
   }
 
   // 后台刷新的任何失败都只记一次日志，绝不变成宿主里的未处理拒绝。
@@ -154,11 +177,12 @@ export async function activate(ctx) {
     const quotaText = result?.ok ? quotaStatusText({ windows: result.windows, compact: values.compactQuotaChip === true }, copy) : null;
     return {
       text: quotaText ?? sessionStatusText({ turns: snapshot?.turns.total ?? null, steps: snapshot?.session.requests ?? 0, rate }, copy),
-      // 悬停卡片只有额度一行：当前席位的额度与重置时间；没有额度结果时写原因。
-      tooltip: sessionTooltipText({
-        quotas: result?.ok ? [result] : [],
-        quotaNote: quotaNote(state, result, state?.providerId ? quota.sourceFor(state.providerId) : undefined),
-      }, copy),
+    // 悬停卡片只有额度一行：当前席位的额度与重置时间；没有额度结果时写原因。当前席位快用完且另一个席位可换时，加一行建议。
+    tooltip: sessionTooltipText({
+      quotas: result?.ok ? [result] : [],
+      quotaNote: quotaNote(state, result, state?.providerId ? quota.sourceFor(state.providerId) : undefined),
+      switchTo: result?.ok ? switchSuggestion(state) : null,
+    }, copy),
     };
   }
 
@@ -184,11 +208,14 @@ export async function activate(ctx) {
     show(sessionId);
   }
 
-  // 当前 provider 以会话上下文（所选模型）为准，事件在其后跟进。
+  // 当前模型以会话上下文（所选模型）为准，事件在其后跟进。
+  // 宿主要求的入参是 { sessionId }（不是裸的会话 id），返回 { sessionId, modelSelection? }。
   async function resolveProvider(sessionId) {
     const state = stateFor(sessionId);
     try {
-      state.providerId = (await ctx.context?.get?.(sessionId))?.model?.providerId || state.providerId;
+      const context = await ctx.context?.get?.({ sessionId });
+      state.providerId = context?.modelSelection?.providerId ?? context?.model?.providerId ?? state.providerId;
+      state.modelId = context?.modelSelection?.modelId ?? context?.model?.modelId ?? state.modelId;
     } catch (error) {
       warnOnce("session context", error);
     }
@@ -196,7 +223,9 @@ export async function activate(ctx) {
   }
 
   // 刷新有 key 的来源，以及各会话当前 provider 对应的来源（没 key 的会得到 no-key 结果，用于提示）。
+  // 同时拉一次模型列表（有 TTL），「建议换席位」要用它判断另一个席位能不能跑当前模型。
   async function refreshQuota() {
+    await guarded("models", refreshModels());
     const wanted = new Set(quota.withKeys());
     for (const state of sessions.values()) {
       const provider = state.providerId ? quota.sourceFor(state.providerId) : null;
@@ -244,6 +273,7 @@ export async function activate(ctx) {
       state.providerId = model.providerId;
       latestProviderId = model.providerId;
     }
+    if (model?.modelId) state.modelId = model.modelId;
     const newRequest = state.live?.requestId !== requestId;
     state.live = {
       requestId,
@@ -295,6 +325,8 @@ export async function activate(ctx) {
             currentSourceId: current?.source ?? null,
             providerKnown: Boolean(state?.providerId),
             hidden: [...hiddenSources],
+            // 当前席位快用完时建议换到的席位（面板在额度来源顶部提示）；没有可换的席位时为 null。
+            switchTo: state ? switchSuggestion(state) : null,
           };
         },
       },
