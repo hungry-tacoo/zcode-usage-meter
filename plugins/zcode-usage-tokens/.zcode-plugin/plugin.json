@@ -1,0 +1,51 @@
+{
+  "name": "zcode-usage-tokens",
+  "version": "0.2.0",
+  "description": "Shows the session's total tokens and cache hit rate at the bottom of the ZCode Desktop composer; hover for turn and session token figures plus a subagent line, click for a tokens-only dashboard. An optional setting merges subagent tokens into the session total. Companion to zcode-usage-hub. Requires ZCode 3.18.2+.",
+  "description_i18n": {
+    "en": "Shows the session's total tokens and cache hit rate at the bottom of the ZCode Desktop composer; hover for turn and session token figures plus a subagent line, click for a tokens-only dashboard. An optional setting merges subagent tokens into the session total. Companion to zcode-usage-hub. Requires ZCode 3.18.2+.",
+    "zh-CN": "在 ZCode 桌面端输入框底部显示会话总 token 与缓存命中率；悬停看本轮 / 会话 token 明细与「子代理 N 个 · X tok」，点击打开只含 token 的精简面板。可选开关把子代理 token 并入会话总 token。zcode-usage-hub 的伴生插件（需 ZCode ≥ 3.18.2）。"
+  },
+  "author": {
+    "name": "noobxiaomeng"
+  },
+  "license": "MIT",
+  "keywords": [
+    "usage",
+    "tokens",
+    "cache",
+    "monitor"
+  ],
+  "extension": {
+    "engines": { "zcode": "^1.4.0" },
+    "main": "./extension.mjs",
+    "activationEvents": ["onAvailable"],
+    "contributes": {
+      "commands": [
+        {
+          "id": "open-token-dashboard",
+          "title": { "zh-CN": "打开 Token 面板", "en-US": "Open token dashboard" }
+        }
+      ],
+      "views": [
+        {
+          "id": "token-dashboard",
+          "title": { "zh-CN": "Token 用量", "en-US": "Token Usage" },
+          "icon": "database"
+        }
+      ]
+    }
+  },
+  "slots": {
+    "composer.status": [{ "id": "tokens", "icon": "database", "order": 0, "target": { "command": "open-token-dashboard" } }]
+  },
+  "userConfig": {
+    "includeSubagents": {
+      "title": "会话总 token 并入子代理",
+      "description": "打开后，Token 胶囊、悬停卡片里的会话两行与 Token 面板的会话累计把子代理（Agent 工具派出的子会话）的 token 一并计入；默认只算主对话。有子代理时，无论开关如何，卡片与面板都单列「子代理 N 个 · X tok」。工作流与 fork 出的会话不计。",
+      "type": "boolean",
+      "default": false,
+      "required": false
+    }
+  }
+}

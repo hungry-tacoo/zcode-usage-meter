@@ -1,0 +1,14 @@
+{
+  "name": "zcode-usage-hub",
+  "version": "0.4.0",
+  "private": true,
+  "description": "Composer chips for ZCode Desktop: session turns, steps and tok/s, plus session tokens and cache hit rate.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "sync": "node scripts/sync-companion.mjs"
+  }
+}

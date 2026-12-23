@@ -1,0 +1,75 @@
+{
+  "name": "zcode-usage-hub",
+  "version": "0.4.0",
+  "description": "Shows a session chip with turns, steps and tok/s at the bottom of the ZCode Desktop composer (English UI: turns and tok/s); hover for rate, timing and remaining quota, click for a dashboard, /usage for a report. Subagent usage is listed separately. Install the companion zcode-usage-tokens for the token chip. Requires ZCode 3.18.2+.",
+  "description_i18n": {
+    "en": "Shows a session chip with turns, steps and tok/s at the bottom of the ZCode Desktop composer (English UI: turns and tok/s); hover for rate, timing and remaining quota, click for a dashboard, /usage for a report. Subagent usage is listed separately. Install the companion zcode-usage-tokens for the token chip. Requires ZCode 3.18.2+.",
+    "zh-CN": "在 ZCode 桌面端输入框底部显示会话胶囊（轮数 · 步数 · tok/s）；悬停看速率、耗时与剩余额度，点击打开面板，/usage 输出报告，子代理用量单列一行。Token 胶囊由伴生插件 zcode-usage-tokens 提供（需 ZCode ≥ 3.18.2）。"
+  },
+  "author": {
+    "name": "noobxiaomeng"
+  },
+  "license": "MIT",
+  "keywords": [
+    "usage",
+    "quota",
+    "tps",
+    "ttft",
+    "tokens",
+    "cache",
+    "monitor"
+  ],
+  "commands": "commands",
+  "extension": {
+    "engines": { "zcode": "^1.4.0" },
+    "main": "./extension.mjs",
+    "activationEvents": ["onAvailable"],
+    "contributes": {
+      "commands": [
+        {
+          "id": "open-usage-dashboard",
+          "title": { "zh-CN": "打开用量面板", "en-US": "Open usage dashboard" }
+        }
+      ],
+      "views": [
+        {
+          "id": "usage-dashboard",
+          "title": { "zh-CN": "用量与额度", "en-US": "Usage & Quota" },
+          "icon": "activity"
+        }
+      ]
+    }
+  },
+  "slots": {
+    "composer.status": [{ "id": "usage", "icon": "clock", "order": -1, "target": { "command": "open-usage-dashboard" } }]
+  },
+  "userConfig": {
+    "bigmodelApiKey": {
+      "title": "GLM Coding Plan API Key",
+      "description": "查询 GLM Coding Plan 5 小时 / 每周额度用。OAuth 登录的凭据已加密、插件无法使用，需填写 open.bigmodel.cn（国际站 api.z.ai）的 API Key；留空则显示「未配置」。",
+      "type": "string",
+      "sensitive": true,
+      "required": false
+    },
+    "deepseekApiKey": {
+      "title": "DeepSeek API Key（可选覆盖）",
+      "description": "默认自动读取 ZCode 里 DeepSeek provider 的 Key；仅在自动发现失败时填写。",
+      "type": "string",
+      "sensitive": true,
+      "required": false
+    },
+    "opencodeGoApiKey": {
+      "title": "OpenCode Go API Key（可选覆盖）",
+      "description": "默认自动读取 ZCode 里 OpenCode Go provider 的 Key；仅在自动发现失败时填写。",
+      "type": "string",
+      "sensitive": true,
+      "required": false
+    },
+    "dataRoot": {
+      "title": "ZCode 数据目录（可选）",
+      "description": "存放 .zcode/v2/provider_config.json 的数据根目录；留空则自动探测。",
+      "type": "directory",
+      "required": false
+    }
+  }
+}

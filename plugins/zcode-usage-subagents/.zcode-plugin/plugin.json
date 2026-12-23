@@ -1,0 +1,42 @@
+{
+  "name": "zcode-usage-subagents",
+  "version": "0.1.0",
+  "description": "Shows a chip with the number of subagents the Agent tool spawned for the conversation and their total tokens at the bottom of the ZCode Desktop composer; hover for steps and token figures, click for a summary panel. The chip is hidden while the conversation has no subagents. Companion to zcode-usage-hub. Requires ZCode 3.18.2+.",
+  "description_i18n": {
+    "en": "Shows a chip with the number of subagents the Agent tool spawned for the conversation and their total tokens at the bottom of the ZCode Desktop composer; hover for steps and token figures, click for a summary panel. The chip is hidden while the conversation has no subagents. Companion to zcode-usage-hub. Requires ZCode 3.18.2+.",
+    "zh-CN": "在 ZCode 桌面端输入框底部显示子代理胶囊（Agent 工具派出的子会话个数 · 合计 token）；悬停看步数与 token 明细，点击打开汇总面板；没有子代理时不显示。zcode-usage-hub 的伴生插件（需 ZCode ≥ 3.18.2）。"
+  },
+  "author": {
+    "name": "noobxiaomeng"
+  },
+  "license": "MIT",
+  "keywords": [
+    "usage",
+    "tokens",
+    "subagents",
+    "monitor"
+  ],
+  "extension": {
+    "engines": { "zcode": "^1.4.0" },
+    "main": "./extension.mjs",
+    "activationEvents": ["onAvailable"],
+    "contributes": {
+      "commands": [
+        {
+          "id": "open-subagent-panel",
+          "title": { "zh-CN": "打开子代理面板", "en-US": "Open subagent panel" }
+        }
+      ],
+      "views": [
+        {
+          "id": "subagent-panel",
+          "title": { "zh-CN": "子代理用量", "en-US": "Subagent Usage" },
+          "icon": "bot"
+        }
+      ]
+    }
+  },
+  "slots": {
+    "composer.status": [{ "id": "subagents", "icon": "bot", "order": 1, "target": { "command": "open-subagent-panel" } }]
+  }
+}

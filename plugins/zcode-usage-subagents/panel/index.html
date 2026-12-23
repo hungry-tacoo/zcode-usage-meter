@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>子代理用量</title>
+<script>
+  // 主题：默认跟随系统，手动切换后记住（沙箱里 localStorage 可能不可用，失败就忽略）。与另两个面板共用同一个偏好键。
+  (function () {
+    var saved = null;
+    try { saved = localStorage.getItem("usage-hub-theme"); } catch (e) {}
+    var theme = saved === "light" || saved === "dark" ? saved
+      : matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+    document.documentElement.dataset.theme = theme;
+  })();
+</script>
+<style>
+  :root { color-scheme: dark; --bg: #0f1420; --panel: rgba(255,255,255,.05); --line: rgba(255,255,255,.1);
+    --text: #e7ecf5; --muted: #8f9bb3; --accent: #5b9cff; --ok: #3ecf8e; --warn: #f5a524; --bad: #ff5c5c; }
+  html[data-theme="light"] { color-scheme: light; --bg: #f4f6fb; --panel: #ffffff; --line: rgba(20,30,60,.12);
+    --text: #1c2436; --muted: #66708a; --accent: #2f6fed; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 20px; background: var(--bg); color: var(--text);
+    font: 14px/1.5 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+  header { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
+  h1 { font-size: 17px; margin: 0; }
+  h2 { font-size: 13px; margin: 0 0 8px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+  .muted { color: var(--muted); font-size: 12px; }
+  .chip { font-size: 12px; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+  .chip.ok { color: var(--ok); border-color: var(--ok); }
+  .chip.bad { color: var(--bad); border-color: var(--bad); }
+  #theme { margin-left: auto; }
+  button { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 5px 12px; cursor: pointer; }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; margin-bottom: 12px; }
+  .kpi, .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
+  .kpi .label { color: var(--muted); font-size: 12px; }
+  .kpi .value { font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .kpi .value small { font-size: 13px; font-weight: 400; color: var(--muted); margin-left: 4px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; margin: 0; }
+  dt { color: var(--muted); } dd { margin: 0; font-variant-numeric: tabular-nums; }
+  .note { color: var(--muted); font-size: 12px; margin-top: 8px; }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">子代理用量</h1>
+  <span id="session" class="muted">—</span>
+  <span id="status" class="chip">…</span>
+  <button id="theme" type="button" title="theme">◐</button>
+</header>
+
+<section class="kpis">
+  <div class="kpi"><div class="label" id="l-count">子代理</div><div class="value" id="k-count">—</div></div>
+  <div class="kpi"><div class="label" id="l-steps">步数</div><div class="value" id="k-steps">—</div></div>
+  <div class="kpi"><div class="label" id="l-total">合计</div><div class="value" id="k-total">—</div></div>
+  <div class="kpi"><div class="label" id="l-share">占主对话</div><div class="value" id="k-share">—</div></div>
+</section>
+
+<section class="grid">
+  <div class="panel">
+    <h2 id="h-detail">明细</h2>
+    <dl id="detail"></dl>
+  </div>
+  <div class="panel">
+    <h2 id="h-reference">参照</h2>
+    <dl id="reference"></dl>
+    <div id="note" class="note"></div>
+  </div>
+</section>
+
+<script>
+(function () {
+  "use strict";
+  var copy = {
+    zh: {
+      title: "子代理用量", count: "子代理", countUnit: "个", steps: "步数", total: "合计", share: "占主对话",
+      detail: "明细", input: "输入", output: "输出", reasoning: "思考", cacheHit: "缓存命中", cacheHitRate: "命中率",
+      reference: "参照", mainTotal: "主对话合计", subagentTotal: "子代理合计",
+      noteUnavailable: "当前 ZCode 的用量库没有子代理数据", noteNone: "本会话还没有子代理", noData: "暂无数据",
+      connecting: "连接中…", live: "实时", offline: "未连接：请在 ZCode 面板中打开", noHost: "当前环境没有 ZCode 面板接口", noSession: "未识别到会话"
+    },
+    en: {
+      title: "Subagent usage", count: "Subagents", countUnit: "", steps: "Steps", total: "Total", share: "vs. main",
+      detail: "Breakdown", input: "Input", output: "Output", reasoning: "Reasoning", cacheHit: "Cache hit", cacheHitRate: "Hit rate",
+      reference: "For reference", mainTotal: "Main conversation", subagentTotal: "Subagents",
+      noteUnavailable: "This ZCode usage database has no subagent data", noteNone: "No subagents in this conversation yet", noData: "No data",
+      connecting: "Connecting…", live: "live", offline: "Disconnected: open this view inside ZCode", noHost: "ZCode host API is not available here", noSession: "No session detected"
+    }
+  };
+  var t = copy.zh;
+  var language = "zh";
+  var $ = function (id) { return document.getElementById(id); };
+  var DASH = "—";
+  var compactNumbers = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
+
+  function compact(value) { return Number.isFinite(value) ? compactNumbers.format(value).replace("K", "k") : DASH; }
+  // 占比不封顶：子代理的 token 可能比主对话还多
+  function percent(ratio) {
+    if (!Number.isFinite(ratio)) return DASH;
+    var text = (ratio * 100).toFixed(1);
+    return text.endsWith(".0") ? text.slice(0, -2) : text;
+  }
+  function rows(target, pairs) {
+    target.replaceChildren.apply(target, pairs.reduce(function (all, pair) {
+      var dt = document.createElement("dt"); dt.textContent = pair[0];
+      var dd = document.createElement("dd"); dd.textContent = pair[1];
+      return all.concat([dt, dd]);
+    }, []));
+  }
+
+  function applyLanguage() {
+    t = copy[language];
+    document.documentElement.lang = language === "zh" ? "zh-CN" : "en";
+    document.title = t.title;
+    $("title").textContent = t.title;
+    $("l-count").textContent = t.count;
+    $("l-steps").textContent = t.steps;
+    $("l-total").textContent = t.total;
+    $("l-share").textContent = t.share;
+    $("h-detail").textContent = t.detail;
+    $("h-reference").textContent = t.reference;
+  }
+
+  async function callTool(name, input) {
+    var host = window.zcode;
+    if (!host || !host.callTool) throw new Error("no-host");
+    if (host.ready) await host.ready();
+    var result = await host.callTool(name, input || {});
+    if (result.isError || !result.structuredContent) throw new Error("tool-error");
+    return result.structuredContent;
+  }
+
+  function setStatus(kind, text) { $("status").className = "chip " + kind; $("status").textContent = text; }
+
+  function render(data) {
+    if (data.locale && data.locale !== language) { language = data.locale; applyLanguage(); }
+    $("session").textContent = data.sessionId ? data.sessionId.slice(0, 20) + "…" : t.noSession;
+    $("session").title = data.sessionId || "";
+    var snapshot = data.snapshot;
+    var subagents = snapshot ? snapshot.subagents : null;
+    var main = snapshot ? snapshot.session : null;
+    if (!subagents) {
+      // 读不到子代理数据（旧版库）或没有会话：不编数字，说明原因
+      for (var id of ["k-count", "k-steps", "k-total", "k-share"]) $(id).textContent = DASH;
+      rows($("detail"), []);
+      rows($("reference"), [[t.mainTotal, main ? compact(main.totalTokens) + " tok" : DASH]]);
+      $("note").textContent = snapshot ? t.noteUnavailable : t.noData;
+      return;
+    }
+    $("k-count").textContent = String(subagents.sessions) + (t.countUnit ? " " + t.countUnit : "");
+    $("k-steps").textContent = String(subagents.requests);
+    $("k-total").textContent = compact(subagents.totalTokens) + " tok";
+    // 占主对话 = 子代理合计 ÷ 主对话合计（都只算已完成的请求）
+    $("k-share").textContent = main && main.totalTokens > 0 ? percent(subagents.totalTokens / main.totalTokens) + "%" : DASH;
+    rows($("detail"), [
+      [t.input, compact(subagents.inputTokens) + " tok"],
+      [t.output, compact(subagents.outputTokens) + " tok"],
+      [t.reasoning, compact(subagents.reasoningTokens) + " tok"],
+      [t.cacheHit, compact(subagents.cacheReadTokens) + " tok"],
+      [t.cacheHitRate, percent(subagents.cacheHitRate) + "%"]
+    ]);
+    rows($("reference"), [
+      [t.mainTotal, main ? compact(main.totalTokens) + " tok" : DASH],
+      [t.subagentTotal, compact(subagents.totalTokens) + " tok"]
+    ]);
+    $("note").textContent = subagents.sessions > 0 ? "" : t.noteNone;
+  }
+
+  async function tick() {
+    try {
+      render(await callTool("snapshot"));
+      setStatus("ok", t.live);
+    } catch (error) {
+      setStatus("bad", error.message === "no-host" ? t.noHost : t.offline);
+    }
+  }
+
+  $("theme").addEventListener("click", function () {
+    var next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+    document.documentElement.dataset.theme = next;
+    try { localStorage.setItem("usage-hub-theme", next); } catch (e) {}
+  });
+
+  var locale = window.zcode && window.zcode.locale;
+  if (locale) { language = /^zh/i.test(locale) ? "zh" : "en"; }
+  applyLanguage();
+  setStatus("", t.connecting);
+  tick();
+  setInterval(tick, 2000);
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,624 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>用量与额度</title>
+<script>
+  // 主题：默认跟随系统，手动切换后记住（沙箱里 localStorage 可能不可用，失败就忽略）。
+  (function () {
+    var saved = null;
+    try { saved = localStorage.getItem("usage-hub-theme"); } catch (e) {}
+    var theme = saved === "light" || saved === "dark" ? saved
+      : matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+    document.documentElement.dataset.theme = theme;
+  })();
+</script>
+<style>
+  /* ── 配色（本机补丁 2026-12-23）：柔和底色 + 阴影代替硬边框，数据按类型分色 ── */
+  :root { color-scheme: dark; --bg: #0e1117; --panel: #171b24; --line: rgba(255,255,255,.08); --shadow: 0 1px 2px rgba(0,0,0,.3);
+    --text: #e6e9ef; --muted: #8b93a5; --accent: #5b9cff; --ok: #3ecf8e; --warn: #f5a524; --bad: #ff5c5c;
+    --c-speed: #60a5fa; --c-latency: #a78bfa; --c-cache: #34d399; --c-track: rgba(255,255,255,.09); }
+  html[data-theme="light"] { color-scheme: light; --bg: #f3f4f6; --panel: #ffffff; --line: rgba(20,30,60,.07); --shadow: 0 1px 3px rgba(30,41,59,.08), 0 4px 12px rgba(30,41,59,.05);
+    --text: #1f2430; --muted: #6b7280; --accent: #2f6fed; --ok: #059669; --warn: #d97706; --bad: #dc2626;
+    --c-speed: #2563eb; --c-latency: #7c3aed; --c-cache: #059669; --c-track: rgba(30,41,59,.09); }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 16px; background: var(--bg); color: var(--text);
+    font: 13px/1.5 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+  header { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
+  h1 { font-size: 16px; margin: 0; font-weight: 650; letter-spacing: -.01em; }
+  .muted { color: var(--muted); font-size: 12px; }
+  .chip { font-size: 11px; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); background: var(--panel); }
+  .chip.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, transparent); background: color-mix(in srgb, var(--ok) 10%, transparent); }
+  .chip.bad { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 40%, transparent); background: color-mix(in srgb, var(--bad) 10%, transparent); }
+  #theme { margin-left: auto; }
+  button, input { font: inherit; color: inherit; }
+  button { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 5px 12px; cursor: pointer; box-shadow: var(--shadow); }
+  input { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; width: 100%; }
+  /* ── 紧凑数据条（本机补丁）：原来四张大卡片竖着堆，压成一行小块 ── */
+  .kpis { display: flex; flex-wrap: wrap; align-items: center; gap: 0; margin-bottom: 10px; min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 6px 4px; box-shadow: var(--shadow); }
+  .kpi, .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; box-shadow: var(--shadow); min-width: 0; }
+  /* KPI 数据带：无框小块，项与项之间用细线分隔；窄屏自动换行，换行后去掉上一行末尾的竖线 */
+  .kpi { flex: 1 1 0; min-width: 104px; background: none; border: 0; box-shadow: none; border-radius: 0; padding: 4px 10px; display: flex; align-items: baseline; justify-content: space-between; gap: 6px; border-left: 1px solid var(--line); }
+  .kpi:first-child { border-left: 0; }
+  .kpi .label { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .kpi .value { font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; flex-shrink: 0; }
+  .kpi .value small { font-size: 11px; font-weight: 400; color: var(--muted); margin-left: 3px; white-space: nowrap; }
+  @media (max-width: 420px) { .kpi .value small { display: none; } }
+  .kpi[data-tone="speed"] .value { color: var(--c-speed); }
+  .kpi[data-tone="latency"] .value { color: var(--c-latency); }
+  .kpi[data-tone="cache"] .value { color: var(--c-cache); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap: 10px; min-width: 0; }
+  h2 { font-size: 12px; margin: 0 0 8px; color: var(--muted); font-weight: 600; letter-spacing: .04em; }
+  /* ── 本轮 / 会话累计（本机补丁 2026-12-23 v3）：并排小数据块 + 带色标签条，取代「标签在左、数值顶到右」的长表 ── */
+  .trio { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(104px, 100%), 1fr)); gap: 6px; }
+  .trio .cell { background: var(--bg); border-radius: 8px; padding: 7px 9px; min-width: 0; }
+  .trio .cell .k { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .trio .cell .v { font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; margin-top: 1px; }
+  .trio .cell.wide { grid-column: span 1; }
+  .trio .cell .v small { font-size: 11px; font-weight: 400; color: var(--muted); margin-left: 2px; }
+  .trio .cell .v .state { font-size: 11px; font-weight: 500; color: var(--accent); margin-left: 4px; }
+  .toks { display: grid; gap: 5px; margin-top: 8px; }
+  .toks.cols { grid-template-columns: 1fr; }
+  .tok { display: grid; grid-template-columns: 8px 1fr auto; align-items: center; gap: 8px; font-size: 12px; }
+  .tok i { width: 8px; height: 8px; border-radius: 3px; display: block; }
+  .tok .k { color: var(--muted); white-space: nowrap; }
+  .tok .v { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .tok .v .u { color: var(--muted); font-size: 11px; margin-left: 2px; }
+  .tok.dim { opacity: .6; }
+  .hit { margin-top: 8px; }
+  .hit .k { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); }
+  .hit .k b { color: var(--c-cache); font-variant-numeric: tabular-nums; font-weight: 600; }
+  .hit .bar { height: 5px; border-radius: 3px; background: var(--c-track); overflow: hidden; margin-top: 4px; }
+  .hit .bar i { display: block; height: 100%; border-radius: 3px; background: var(--c-cache); }
+  /* token 伴生面板仍然用 dl 列表 */
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 5px 12px; margin: 0; }
+  dt { color: var(--muted); white-space: nowrap; }
+  dd { margin: 0; font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+  dd .u { color: var(--muted); font-size: 11px; margin-left: 2px; }
+  /* 近期走势：细柱序列，比字符方块柔和；高度按数值分 8 档 */
+  .spark { display: flex; align-items: flex-end; gap: 2px; height: 26px; margin-top: 8px; }
+  .spark i { display: block; flex: 1; min-width: 3px; max-width: 9px; border-radius: 2px; background: var(--accent); opacity: .55; }
+  .spark.wide { margin-top: 10px; }
+  dd.dim { color: var(--muted); }
+  .source { padding: 8px 0; border-top: 1px solid var(--line); }
+  .source:first-of-type { border-top: 0; padding-top: 0; }
+  .source .head { display: flex; justify-content: space-between; gap: 10px; }
+  .stale { color: var(--warn); font-size: 12px; }
+  .window { margin-top: 6px; }
+  .window .bar { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; margin: 3px 0 2px; }
+  .window .bar i { display: block; height: 100%; background: var(--accent); }
+  .window .bar i.tight { background: var(--warn); }
+  .window .bar i.empty { background: var(--bad); }
+  .window .meta { display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; }
+  /* ── 额度仪表（本机补丁 2026-12-23）：环形进度，环画的是「已用」，余量越少环越满 ── */
+  #quotaTop { margin-bottom: 10px; min-width: 0; }
+  /* 席位卡片：容器够宽就并排，不够就上下排；卡片本身允许收缩（min-width:0），否则会撑开整个面板 */
+  #quotaTop .plans { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 10px; min-width: 0; }
+  .plan { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px 10px; position: relative; box-shadow: var(--shadow); min-width: 0; }
+  .plan.current { border-color: color-mix(in srgb, var(--accent) 55%, transparent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent), var(--shadow); }
+  .plan .head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+  .plan .head strong { font-size: 13px; font-weight: 600; }
+  .plan .head .tag { font-size: 11px; padding: 1px 8px; border-radius: 999px; background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); }
+  /* 深色主题下蓝色文字在深底上偏暗，标签和数值里的蓝色换成更亮的浅蓝 */
+  html:not([data-theme="light"]) { --accent: #7cb0ff; --c-speed: #7cb0ff; --c-latency: #b9a3ff; --c-cache: #4ade80; }
+  .plan .head .headRight { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
+  .plan .head .hide { border: 0; padding: 1px 6px; border-radius: 6px; font-size: 11px; color: var(--muted); background: transparent; box-shadow: none; cursor: pointer; opacity: .45; transition: opacity .12s; }
+  .plan:hover .head .hide, .plan .head .hide:focus-visible { opacity: 1; }
+  .plan .head .hide:hover { color: var(--bad); background: color-mix(in srgb, var(--bad) 10%, transparent); }
+  /* 隐藏后的来源：底部一小行，点名字逐个恢复，或全部恢复 */
+  .hiddenbar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 8px; font-size: 12px; color: var(--muted); }
+  .hiddenbar .restore { border: 1px solid var(--line); background: transparent; color: var(--muted); border-radius: 999px; padding: 1px 9px; font-size: 11px; cursor: pointer; box-shadow: none; }
+  .hiddenbar .restore:hover { color: var(--text); border-color: var(--accent); }
+  .hiddenbar .restoreAll { border: 0; background: transparent; color: var(--accent); padding: 1px 4px; font-size: 11px; cursor: pointer; box-shadow: none; }
+  .plan .gauges { display: flex; gap: 10px; justify-content: space-around; min-width: 0; }
+  .gauge { display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 0; flex: 1 1 0; }
+  .gauge .ring { position: relative; width: 84px; height: 84px; }
+  .gauge .ring svg { width: 84px; height: 84px; transform: rotate(-90deg); }
+  .gauge .ring circle { fill: none; stroke-width: 8; stroke-linecap: round; }
+  .gauge .ring .track { stroke: var(--c-track); }
+  .gauge .ring .fill { stroke: var(--ok); transition: stroke-dasharray .4s ease, stroke .4s ease; }
+  .gauge .ring .fill.tight { stroke: var(--warn); }
+  .gauge .ring .fill.empty { stroke: var(--bad); }
+  .gauge .ring .num { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1; }
+  .gauge .ring .num b { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .gauge .ring .num b.tight { color: var(--warn); }
+  .gauge .ring .num b.empty { color: var(--bad); }
+  .gauge .ring .num small { font-size: 10px; color: var(--muted); margin-top: 2px; }
+  .gauge .cap { font-size: 12px; color: var(--muted); text-align: center; line-height: 1.35; white-space: nowrap; }
+  .gauge .cap b { color: var(--text); font-weight: 500; }
+  .plan .err { color: var(--warn); font-size: 12px; padding: 6px 0 2px; }
+  /* 余额卡片（DeepSeek 等按量付费账户）：大字金额 + 小字充值 / 赠送拆分 */
+  .plan .money { display: flex; align-items: baseline; gap: 10px; padding: 10px 0 12px; flex-wrap: wrap; }
+  .plan .money b { font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--c-cache); letter-spacing: -.01em; }
+  .plan .money span { font-size: 12px; color: var(--muted); }
+  .plan .head .hide { font-size: 11px; padding: 1px 6px; border: 0; background: transparent; box-shadow: none; color: var(--muted); cursor: pointer; opacity: .6; }
+  .plan .head .hide:hover { opacity: 1; color: var(--text); }
+  .plan .head .hide:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; opacity: 1; }
+  #quotaTop .hiddenbar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--line); font-size: 12px; color: var(--muted); }
+  #quotaTop .hiddenbar .restore { font-size: 11px; padding: 1px 9px; border-radius: 999px; border: 1px solid var(--line); color: var(--accent); background: transparent; box-shadow: none; cursor: pointer; }
+  #quotaTop .hiddenbar .restore:hover { border-color: var(--accent); }
+  #quotaTop .hiddenbar .restoreAll { border: 0; background: transparent; color: var(--muted); padding: 1px 2px; box-shadow: none; cursor: pointer; font-size: 11px; text-decoration: underline; }
+  #quotaTop .hiddenbar .restoreAll:hover { color: var(--text); }
+  #quotaTop .empty { color: var(--muted); font-size: 12px; padding: 8px 2px; }
+  form { display: grid; gap: 8px; }
+  /* 手动配置：默认折叠，只露一行标题；点开才看到表单 */
+  #manualSettings summary { cursor: pointer; list-style: none; display: flex; align-items: baseline; gap: 10px; padding: 2px 0; user-select: none; }
+  #manualSettings summary::-webkit-details-marker { display: none; }
+  #manualSettings summary::before { content: "▸"; color: var(--muted); font-size: 11px; transition: transform .15s; display: inline-block; width: 10px; }
+  #manualSettings[open] summary::before { transform: rotate(90deg); }
+  #manualSettings summary > span { font-size: 12px; color: var(--muted); font-weight: 600; letter-spacing: .04em; }
+  #manualSettings summary > small { font-size: 11px; color: var(--muted); opacity: .85; }
+  #manualSettings > p.note { margin: 10px 0 8px; line-height: 1.65; }
+  #manualSettings[open] form { margin-top: 10px; }
+  form label { display: grid; gap: 3px; font-size: 12px; color: var(--muted); }
+  .row { display: flex; gap: 8px; align-items: center; }
+  .note { color: var(--muted); font-size: 12px; }
+  /* Token 模式（伴生插件的面板）：只留 token 相关的 KPI 与数据行。这条规则的优先级高于 .kpis，
+     所以必须写回 grid，否则四个 KPI 会竖着堆成一列 */
+  [data-tokens] { display: none; }
+  /* Token 模式（伴生插件的面板）：四张 token KPI 排成网格（.kpis 改成数据带后要补回列定义） */
+  body.tokens-only [data-tokens] { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(112px, 100%), 1fr)); gap: 8px; }
+  body.tokens-only [data-tokens] .kpi { border-left: 0; flex-direction: column; align-items: flex-start; gap: 2px; padding: 6px 10px; }
+  body.tokens-only [data-full] { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title" data-i18n="title">用量与额度</h1>
+  <span id="session" class="muted">—</span>
+  <span id="status" class="chip">…</span>
+  <button id="theme" type="button" title="theme">◐</button>
+</header>
+
+<section id="quotaTop" class="panel" data-full>
+  <h2 data-i18n="sources">额度来源</h2>
+  <div id="plans" class="plans"></div>
+  <div id="hiddenBar" class="hiddenbar" hidden></div>
+</section>
+
+<section class="kpis" data-full>
+  <div class="kpi" data-tone=""><div class="label" data-i18n="turns">对话轮数</div><div class="value" id="k-turns">—</div></div>
+  <div class="kpi" data-tone="speed"><div class="label" data-i18n="rate">生成速率</div><div class="value" id="k-rate">—</div></div>
+  <div class="kpi" data-tone="latency"><div class="label" data-i18n="ttft">首字延迟</div><div class="value" id="k-ttft">—</div></div>
+</section>
+
+<section class="kpis" data-tokens>
+  <div class="kpi"><div class="label" data-i18n="input">输入</div><div class="value" id="k-input">—</div></div>
+  <div class="kpi"><div class="label" data-i18n="output">输出</div><div class="value" id="k-output">—</div></div>
+  <div class="kpi"><div class="label" data-i18n="cacheHit">缓存命中</div><div class="value" id="k-cache">—</div></div>
+  <div class="kpi"><div class="label" data-i18n="cacheHitRate">命中率</div><div class="value" id="k-hit">—</div></div>
+</section>
+
+<section class="grid">
+  <div class="panel" id="p-turn">
+    <h2 data-i18n="turn">本轮</h2>
+    <div class="trio" id="turn-trio"></div>
+    <div class="toks" id="turn-toks"></div>
+    <div class="hit" id="turn-hit"></div>
+    <div class="spark" id="spark" data-full></div>
+  </div>
+  <div class="panel" id="p-totals">
+    <h2 data-i18n="session">会话累计</h2>
+    <div class="trio" id="totals-trio"></div>
+    <div class="toks cols" id="totals-toks"></div>
+    <div class="hit" id="totals-hit"></div>
+    <div class="spark wide" id="trend" data-full></div>
+  </div>
+  <div class="panel" data-full>
+    <details id="manualSettings">
+      <summary><span data-i18n="settings">手动配置</span><small data-i18n="settingsHint">已自动读取 ZCode 里的 Key</small></summary>
+      <p class="note" data-i18n="manualNote">插件已自动读取 ZCode 里配置的 Key，无需手动填写。只有下面几种情况才需要填：自动读取失败（卡片显示「未配置 Key」，常见于用 OAuth 账号登录、凭据被加密时）、想用另一把 Key 覆盖当前配置、要查的来源没配在 ZCode 里、或 ZCode 数据目录不在默认位置。注意：GLM 只填一把会只显示那一个席位。</p>
+      <form id="settings" autocomplete="off">
+        <label>GLM Coding Plan API Key<input type="password" name="bigmodelApiKey" placeholder="open.bigmodel.cn / api.z.ai" /></label>
+        <label>DeepSeek API Key（可选覆盖）<input type="password" name="deepseekApiKey" /></label>
+        <label>OpenCode Go API Key（可选覆盖）<input type="password" name="opencodeGoApiKey" /></label>
+        <label>ZCode 数据目录（可选）<input type="text" name="dataRoot" placeholder="留空自动探测" /></label>
+        <div class="row"><button type="submit" data-i18n="save">保存</button><span id="saveState" class="note"></span></div>
+        <div class="note" data-i18n="settingsNote">密钥留空保存则保持不变；数据目录留空保存则恢复自动探测。密钥只保存在 ZCode 插件设置里，面板不会回显。</div>
+      </form>
+    </details>
+  </div>
+</section>
+
+<script>
+(function () {
+  "use strict";
+  var copy = {
+    zh: {
+      title: "用量与额度", titleTokens: "Token 用量", turns: "对话轮数", rate: "生成速率", ttft: "首字延迟", quota: "剩余额度", turn: "本轮", session: "会话累计",
+      sources: "额度来源", settings: "手动配置", settingsHint: "已自动读取 ZCode 里的 Key",
+      manualNote: "插件已自动读取 ZCode 里配置的 Key，无需手动填写。只有下面几种情况才需要填：自动读取失败（卡片显示「未配置 Key」，常见于用 OAuth 账号登录、凭据被加密时）、想用另一把 Key 覆盖当前配置、要查的来源没配在 ZCode 里、或 ZCode 数据目录不在默认位置。注意：GLM 只填一把会只显示那一个席位。",
+      save: "保存", settingsNote: "密钥留空保存则保持不变；数据目录留空保存则恢复自动探测。密钥只保存在 ZCode 插件设置里，面板不会回显。",
+      connecting: "连接中…", live: "实时", offline: "未连接：请在 ZCode 面板中打开", noHost: "当前环境没有 ZCode 面板接口",
+      saved: "已保存", saveFailed: "保存失败", running: "进行中", finished: "已结束", pending: "进行中/排队",
+      segments: "本轮步数", peak: "峰值", avg: "均速", elapsed: "本轮耗时", output: "输出", reasoning: "思考", cacheHit: "缓存命中", cacheHitRate: "命中率",
+      requests: "步数", input: "输入", total: "合计（输入+输出）", totalWithSubagents: "合计（输入+输出，含子代理）", subagents: "子代理", trend: "近期走势", noTurn: "本轮尚无已完成的请求", noData: "暂无数据",
+      noKey: "未配置 Key：在右侧填写后保存", failed: "查询失败", cached: "缓存值", resetsIn: "重置", resetsSoon: "即将重置",
+      left: "剩余", noSource: "当前 provider 没有对应的额度接口", noQuota: "没有可用的额度来源，请在配置里填写 API Key",
+      current: "当前", finishedShort: "已结束", pendingShort: "进行中", stepsUnit: "步", tok: "tok",
+      hideCard: "隐藏", hideTip: "隐藏这张卡片（可在额度来源底部恢复）",
+      hiddenLabel: "已隐藏", restore: "恢复", restoreAll: "全部恢复",
+      allHidden: "所有额度来源都已隐藏，可在下方恢复。",
+      noSession: "未识别到会话"
+    },
+    en: {
+      title: "Usage & Quota", titleTokens: "Token usage", turns: "Turns", rate: "Rate", ttft: "TTFT", quota: "Quota", turn: "This turn", session: "Session total",
+      sources: "Quota sources", settings: "Manual settings", settingsHint: "Keys are read from ZCode automatically",
+      manualNote: "Keys configured in ZCode are read automatically, so nothing needs to be filled in here. Fill it only when: the automatic read fails (a card says \"Key not set\", usually an OAuth account whose credential is encrypted), you want a different key to override the one configured, a source you want is not configured in ZCode, or ZCode's data directory is not in the default place. Note: entering only one GLM key shows only that seat.",
+      save: "Save", settingsNote: "Saving an empty key field leaves it unchanged; an empty data directory restores auto-detection. Keys live only in the ZCode plugin settings and are never shown here.",
+      connecting: "Connecting…", live: "live", offline: "Disconnected: open this view inside ZCode", noHost: "ZCode host API is not available here",
+      saved: "Saved", saveFailed: "Save failed", running: "running", finished: "finished", pending: "in progress / queued",
+      segments: "Steps this turn", peak: "Peak", avg: "Avg", elapsed: "Turn time", output: "Output", reasoning: "Reasoning", cacheHit: "Cache hit", cacheHitRate: "Hit rate",
+      requests: "Steps", input: "Input", total: "Total (in + out)", totalWithSubagents: "Total (in + out, incl. subagents)", subagents: "Subagents", trend: "Recent rate", noTurn: "No completed request yet this turn", noData: "No data",
+      noKey: "Key not set: enter it under Settings", failed: "Lookup failed", cached: "cached", resetsIn: "resets in", resetsSoon: "resets soon",
+      left: "left", noSource: "No quota source for the current provider", noQuota: "No quota source available. Add an API key under Settings.",
+      current: "current", finishedShort: "finished", pendingShort: "active", stepsUnit: "steps", tok: "tok",
+      hideCard: "Hide", hideTip: "Hide this card (restore it at the bottom of the quota section)",
+      hiddenLabel: "Hidden", restore: "Restore", restoreAll: "Restore all",
+      allHidden: "All quota sources are hidden. Restore them below.",
+      noSession: "No session detected"
+    }
+
+  };
+  var t = copy.zh;
+  var language = "zh";
+  var tokensOnly = false; // Token 模式：伴生插件的面板，只显示 token 相关内容
+  var $ = function (id) { return document.getElementById(id); };
+  var DASH = "—";
+  var compactNumbers = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
+  var BARS = "▁▂▃▄▅▆▇█";
+
+  function compact(value) { return Number.isFinite(value) ? compactNumbers.format(value).replace("K", "k") : DASH; }
+  function rate(value) { return !Number.isFinite(value) ? DASH : value < 1000 ? value.toFixed(1) : compact(value); }
+  function duration(ms) {
+    if (!Number.isFinite(ms) || ms < 0) return DASH;
+    if (ms < 10000) return (ms / 1000).toFixed(1) + "s";
+    // 先把秒四舍五入再拆分，59.5 秒才不会显示成 1m60s
+    var seconds = Math.round(ms / 1000);
+    if (ms < 60000) return seconds + "s";
+    if (seconds < 3600) return Math.floor(seconds / 60) + "m" + String(seconds % 60).padStart(2, "0") + "s";
+    return Math.floor(seconds / 3600) + "h" + String(Math.floor((seconds % 3600) / 60)).padStart(2, "0") + "m";
+  }
+  function percent(ratio) {
+    if (!Number.isFinite(ratio)) return DASH;
+    var text = (Math.min(ratio, 1) * 100).toFixed(1);
+    return text.endsWith(".0") ? text.slice(0, -2) : text;
+  }
+  function bars(values) {
+    var numbers = (values || []).filter(Number.isFinite);
+    var min = Math.min.apply(null, numbers), max = Math.max.apply(null, numbers);
+    return (values || []).map(function (value) {
+      if (!Number.isFinite(value)) return DASH;
+      var level = max === min ? BARS.length - 1 : Math.round(((value - min) / (max - min)) * (BARS.length - 1));
+      return BARS[level];
+    }).join("");
+  }
+  function until(resetAt) {
+    var diff = resetAt - Date.now();
+    if (diff <= 60000) return t.resetsSoon;
+    if (diff < 3600000) return t.resetsIn + " " + Math.round(diff / 60000) + "m";
+    if (diff < 86400000) {
+      var minutes = Math.round(diff / 60000);
+      return t.resetsIn + " " + Math.floor(minutes / 60) + "h" + (minutes % 60 ? " " + (minutes % 60) + "m" : "");
+    }
+    var hours = Math.round(diff / 3600000);
+    return t.resetsIn + " " + Math.floor(hours / 24) + "d " + (hours % 24) + "h";
+  }
+  function rows(target, pairs) {
+    // 第三个元素为 true 的行只在完整模式显示；值可以是字符串，或「文本 + 单位 span」组成的数组；第四个元素为 true 时整行淡化
+    target.replaceChildren.apply(target, pairs.filter(function (pair) { return !tokensOnly || !pair[2]; }).map(function (pair) {
+      var dt = document.createElement("dt"); dt.textContent = pair[0]; if (pair[3]) dt.className = "dim";
+      var dd = document.createElement("dd"); if (pair[3]) dd.className = "dim";
+      if (Array.isArray(pair[1])) pair[1].forEach(function (part) { dd.appendChild(typeof part === "string" ? document.createTextNode(part) : part); });
+      else dd.textContent = pair[1];
+      return [dt, dd];
+    }).reduce(function (all, pair) { return all.concat(pair); }, []));
+  }
+  // 页签与页面大标题一起换：Token 模式是伴生插件的 Token 面板，不能写「用量与额度」
+  function applyTitle() {
+    document.title = tokensOnly ? t.titleTokens : t.title;
+    $("title").textContent = document.title;
+  }
+  function applyLanguage() {
+    t = copy[language];
+    document.documentElement.lang = language === "zh" ? "zh-CN" : "en";
+    var nodes = document.querySelectorAll("[data-i18n]");
+    for (var i = 0; i < nodes.length; i++) nodes[i].textContent = t[nodes[i].dataset.i18n];
+    applyTitle();
+  }
+
+  async function callTool(name, input) {
+    var host = window.zcode;
+    if (!host || !host.callTool) throw new Error("no-host");
+    if (host.ready) await host.ready();
+    var result = await host.callTool(name, input || {});
+    if (result.isError || !result.structuredContent) throw new Error("tool-error");
+    return result.structuredContent;
+  }
+
+  function setStatus(kind, text) { $("status").className = "chip " + kind; $("status").textContent = text; }
+
+  function renderSnapshot(data) {
+    var snapshot = data.snapshot, live = data.live || {};
+    if ((data.mode === "tokens") !== tokensOnly) {
+      tokensOnly = data.mode === "tokens";
+      document.body.className = tokensOnly ? "tokens-only" : "";
+      applyTitle();
+    }
+    if (data.locale && data.locale !== language) { language = data.locale; applyLanguage(); }
+    $("session").textContent = data.sessionId ? data.sessionId.slice(0, 20) + "…" : t.noSession;
+    $("session").title = data.sessionId || "";
+    var turns = snapshot ? snapshot.turns : null;
+    // 数据带里只放核心数字；「进行中 / 实时」这类状态在下面的「本轮」块里已经有了
+    $("k-turns").replaceChildren(document.createTextNode(turns ? String(turns.total) : DASH));
+    var currentRate = Number.isFinite(live.rate) ? live.rate : snapshot && snapshot.turn ? snapshot.turn.tps : null;
+    // 单位不写在这里：三项长度一致才不会被挤截断，tok/s 在下面的「峰值 / 均速」块里有
+    $("k-rate").textContent = rate(currentRate);
+    $("k-ttft").textContent = duration(Number.isFinite(live.ttftMs) ? live.ttftMs : snapshot && snapshot.turn ? snapshot.turn.ttftMs : null);
+    $("k-input").textContent = snapshot && snapshot.session ? compact(snapshot.session.inputTokens) : DASH;
+    $("k-output").textContent = snapshot && snapshot.session ? compact(snapshot.session.outputTokens) : DASH;
+    $("k-cache").textContent = snapshot && snapshot.session ? compact(snapshot.session.cacheReadTokens) : DASH;
+    $("k-hit").textContent = snapshot && snapshot.session ? percent(snapshot.session.cacheHitRate) + "%" : DASH;
+
+    var turn = snapshot && snapshot.turn;
+    // ── 本轮 / 会话累计（v3）：三张并排小数据块 + 带色 token 条 + 命中率进度条 ──
+    function cell(key, value, unitText, stateText) {
+      var c = document.createElement("div"); c.className = "cell";
+      var k = document.createElement("div"); k.className = "k"; k.textContent = key;
+      var v = document.createElement("div"); v.className = "v"; v.textContent = value;
+      if (unitText) { var u = document.createElement("small"); u.textContent = unitText; v.appendChild(u); }
+      if (stateText) { var s = document.createElement("span"); s.className = "state"; s.textContent = stateText; v.appendChild(s); }
+      c.appendChild(k); c.appendChild(v);
+      return c;
+    }
+    // 一条 token 记录：色块 + 标签 + 数值（单位小号灰字）；zero=true 时整条淡化；noUnit=true 时不带 tok 单位
+    var TONE = { input: "var(--c-speed)", output: "var(--c-latency)", cache: "var(--c-cache)", other: "var(--muted)" };
+    function tokRow(tone, key, value, zero, noUnit) {
+      var r = document.createElement("div"); r.className = "tok" + (zero ? " dim" : "");
+      var i = document.createElement("i"); i.style.background = TONE[tone] || TONE.other;
+      var k = document.createElement("span"); k.className = "k"; k.textContent = key;
+      var v = document.createElement("span"); v.className = "v"; v.textContent = value;
+      if (!noUnit) { var u = document.createElement("span"); u.className = "u"; u.textContent = t.tok; v.appendChild(u); }
+      r.appendChild(i); r.appendChild(k); r.appendChild(v);
+      return r;
+    }
+    function hitBar(target, ratio) {
+      target.replaceChildren();
+      var k = document.createElement("div"); k.className = "k";
+      var l = document.createElement("span"); l.textContent = t.cacheHitRate;
+      var b = document.createElement("b"); b.textContent = Number.isFinite(ratio) ? percent(ratio) + "%" : DASH;
+      k.appendChild(l); k.appendChild(b);
+      var bar = document.createElement("div"); bar.className = "bar";
+      var fill = document.createElement("i"); fill.style.width = (Number.isFinite(ratio) ? Math.min(100, Math.max(0, ratio * 100)) : 0) + "%";
+      bar.appendChild(fill);
+      target.appendChild(k); target.appendChild(bar);
+    }
+    function renderBlock(prefix, trio, toks, hitRatio) {
+      var trioEl = $(prefix + "-trio"), toksEl = $(prefix + "-toks");
+      trioEl.replaceChildren(); toksEl.replaceChildren();
+      trio.forEach(function (c) { trioEl.appendChild(c); });
+      toks.forEach(function (r) { toksEl.appendChild(r); });
+      hitBar($(prefix + "-hit"), hitRatio);
+    }
+    var turn = snapshot && snapshot.turn;
+    renderBlock("turn",
+      turn ? [
+        cell(t.segments, String(turn.completedSegments), t.stepsUnit, turn.status === "running" ? t.pendingShort : t.finishedShort),
+        cell(t.peak + " / " + t.avg, rate(turn.peakTps) + " / " + rate(turn.avgTps), "tok/s"),
+        cell(t.elapsed, duration(turn.elapsedMs), "")
+      ] : [
+        cell(t.segments, "0", t.stepsUnit, t.noTurn), cell(t.peak, DASH, ""), cell(t.elapsed, DASH, "")
+      ],
+      [
+        tokRow("input", t.input, turn ? compact(turn.inputTokens) : DASH, !turn || !turn.inputTokens),
+        tokRow("output", t.output, turn ? compact(turn.outputTokens) : DASH, !turn || !turn.outputTokens),
+        tokRow("cache", t.cacheHit, turn ? compact(turn.cacheReadTokens) : DASH, !turn || !turn.cacheReadTokens)
+      ],
+      turn ? turn.cacheHitRate : null);
+    spark($("spark"), turn ? turn.spark : null);
+
+    var session = snapshot && snapshot.session;
+    var subagents = snapshot ? snapshot.subagents : null;
+    var hasSub = Boolean(subagents && subagents.sessions);
+    renderBlock("totals",
+      session ? [
+        // 不重复：输出 / 输入 / 缓存命中已在下面的条里，这里放步数、合计和命中率
+        cell(t.requests, String(session.requests), language === "zh" ? "步" : "steps", ""),
+        // Token 面板的并入开关由伴生插件在工具侧合并数据并带上 includeSubagents；这里只负责把口径写在标签上
+        cell(data.includeSubagents ? t.totalWithSubagents : t.total, compact(session.totalTokens), "tok")
+      ] : [cell(t.requests, t.noData, ""), cell(t.total, DASH, "")],
+      session ? [
+        tokRow("input", t.input, compact(session.inputTokens), !session.inputTokens),
+        tokRow("output", t.output, compact(session.outputTokens), !session.outputTokens),
+        tokRow("cache", t.cacheHit, compact(session.cacheReadTokens), !session.cacheReadTokens),
+        tokRow("other", t.reasoning, compact(session.reasoningTokens), !session.reasoningTokens),
+        tokRow("other", t.subagents, hasSub ? subagents.sessions + (language === "zh" ? " 个" : "") + " · " + compact(subagents.totalTokens) + " tok" : (language === "zh" ? "无" : "none"), !hasSub, true)
+      ] : [],
+      session ? session.cacheHitRate : null);
+    spark($("trend"), snapshot ? snapshot.trend : null);
+  }
+
+  // 走势：圆点柱，高度按数值分 8 档（比字符方块柔和，也不依赖等宽字体）
+  function spark(target, values) {
+    target.replaceChildren();
+    var numbers = (values || []).filter(Number.isFinite);
+    var min = Math.min.apply(null, numbers), max = Math.max.apply(null, numbers);
+    (values || []).forEach(function (value) {
+      var bar = document.createElement("i");
+      if (!Number.isFinite(value)) { bar.style.height = "3px"; bar.style.opacity = ".25"; }
+      else {
+        var level = max === min ? BARS.length - 1 : Math.round(((value - min) / (max - min)) * (BARS.length - 1));
+        bar.style.height = (4 + level * 3) + "px";
+      }
+      target.appendChild(bar);
+    });
+  }
+
+  function unit(text) { var small = document.createElement("small"); small.textContent = text; return small; }
+
+  // 环形仪表：环画「已用」比例（余量越少环越满），中间是剩余百分比。周长 2πr，r=36。
+  var RING_R = 36, RING_C = 2 * Math.PI * RING_R;
+  function toneOf(remaining) { return remaining <= 0.05 ? "empty" : remaining <= 0.2 ? "tight" : ""; }
+  function gauge(window) {
+    var left = Number.isFinite(window.percentRemaining) ? Math.min(1, Math.max(0, window.percentRemaining)) : 0;
+    var tone = toneOf(left);
+    var g = document.createElement("div"); g.className = "gauge";
+    var ring = document.createElement("div"); ring.className = "ring";
+    var svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"); svg.setAttribute("viewBox", "0 0 84 84");
+    var track = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+    track.setAttribute("cx", 42); track.setAttribute("cy", 42); track.setAttribute("r", RING_R); track.setAttribute("class", "track");
+    var fill = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+    fill.setAttribute("cx", 42); fill.setAttribute("cy", 42); fill.setAttribute("r", RING_R);
+    // 已用 = 1 − 剩余；至少画一点点，避免余量 100% 时环上出现一个小圆点
+    var used = Math.max(0, 1 - left);
+    fill.setAttribute("stroke-dasharray", (used * RING_C).toFixed(2) + " " + RING_C.toFixed(2));
+    fill.setAttribute("class", "fill" + (tone ? " " + tone : ""));
+    svg.appendChild(track); svg.appendChild(fill); ring.appendChild(svg);
+    var num = document.createElement("div"); num.className = "num";
+    var b = document.createElement("b"); b.textContent = percent(left) + "%"; if (tone) b.className = tone;
+    var small = document.createElement("small"); small.textContent = t.left;
+    num.appendChild(b); num.appendChild(small); ring.appendChild(num); g.appendChild(ring);
+    var cap = document.createElement("div"); cap.className = "cap";
+    var name = document.createElement("b"); name.textContent = window.label[language];
+    cap.appendChild(name);
+    if (window.resetAt) { cap.appendChild(document.createTextNode(" · " + until(window.resetAt))); }
+    g.appendChild(cap);
+    return g;
+  }
+
+  async function setHidden(source, hidden) {
+    try {
+      await callTool("setHidden", { source: source, hidden: hidden });
+      await tick();
+    } catch (error) {
+      setStatus("bad", error.message === "no-host" ? t.noHost : t.offline);
+    }
+  }
+
+  function renderQuota(data) {
+    var box = $("plans");
+    var bar = $("hiddenBar");
+    box.replaceChildren();
+    bar.replaceChildren();
+    bar.hidden = true;
+    if (!data.results.length) {
+      // 没有任何额度结果：有来源却没结果 → 查询失败；知道 provider 但没有对应来源 → 无接口；不知道 provider → 提示配置。
+      var empty = document.createElement("div"); empty.className = "empty";
+      empty.textContent = data.currentSource ? t.failed : data.providerKnown ? t.noSource : t.noQuota;
+      box.appendChild(empty);
+      return;
+    }
+    // 隐藏的来源（setHidden 存在插件数据目录）：只影响面板卡片，不影响底栏胶囊与悬浮卡片
+    var hiddenIds = Array.isArray(data.hidden) ? data.hidden : [];
+    var isHidden = function (source) { return hiddenIds.indexOf(source) >= 0; };
+    var visible = data.results.filter(function (result) { return !isHidden(result.source); });
+    var hiddenList = data.results.filter(function (result) { return isHidden(result.source); });
+    if (!visible.length) {
+      var allHidden = document.createElement("div"); allHidden.className = "empty"; allHidden.textContent = t.allHidden;
+      box.appendChild(allHidden);
+    }
+    // 当前会话的席位置顶，其余保持配置顺序（不按用量排序，避免每次刷新卡片来回跳）
+    var ordered = visible.slice().sort(function (a, b) {
+      var rank = function (r) { return data.currentSourceId && r.source === data.currentSourceId ? 0 : 1; };
+      return rank(a) - rank(b);
+    });
+    ordered.forEach(function (result) {
+      var card = document.createElement("div"); card.className = "plan";
+      // 扩展端给出当前会话席位的实例 id；相等就是当前席位。
+      if (data.currentSourceId && result.source === data.currentSourceId) card.classList.add("current");
+      var head = document.createElement("div"); head.className = "head";
+      var name = document.createElement("strong"); name.textContent = result.label || result.source;
+      head.appendChild(name);
+      var right = document.createElement("span"); right.className = "headRight";
+      if (card.classList.contains("current")) { var tag = document.createElement("span"); tag.className = "tag"; tag.textContent = t.current; right.appendChild(tag); }
+      if (result.ok && result.stale) { var stale = document.createElement("span"); stale.className = "stale"; stale.textContent = t.cached; right.appendChild(stale); }
+      // 隐藏按钮：只收进面板，随时可在额度来源底部恢复
+      var hide = document.createElement("button"); hide.type = "button"; hide.className = "hide"; hide.textContent = t.hideCard; hide.title = t.hideTip;
+      hide.addEventListener("click", function () { setHidden(result.source, true); });
+      right.appendChild(hide);
+      head.appendChild(right);
+      card.appendChild(head);
+      if (!result.ok) {
+        var err = document.createElement("div"); err.className = "err";
+        err.textContent = result.error === "no-key" ? t.noKey : t.failed + (result.error ? " (" + result.error + ")" : "");
+        card.appendChild(err); box.appendChild(card); return;
+      }
+      // 余额类来源（DeepSeek 等）没有额度窗口，画成一张「余额」卡片而不是空卡片
+      if (result.kind === "balance" && result.balance) {
+        var money = document.createElement("div"); money.className = "money";
+        var amount = document.createElement("b"); amount.textContent = result.display[language] || "";
+        var split = document.createElement("span"); split.textContent = result.detail ? result.detail[language].replace(/^[^（(]*[（(]/, "").replace(/[）)]$/, "") : "";
+        money.appendChild(amount); money.appendChild(split); card.appendChild(money);
+        box.appendChild(card); return;
+      }
+      var gauges = document.createElement("div"); gauges.className = "gauges";
+      (result.windows || []).forEach(function (window) { gauges.appendChild(gauge(window)); });
+      card.appendChild(gauges);
+      box.appendChild(card);
+    });
+    // 隐藏了的来源：底部一行，逐个「恢复」或「全部恢复」
+    if (hiddenList.length) {
+      bar.hidden = false;
+      var label = document.createElement("span"); label.textContent = t.hiddenLabel + "："; bar.appendChild(label);
+      hiddenList.forEach(function (result) {
+        var chip = document.createElement("button"); chip.type = "button"; chip.className = "restore";
+        chip.textContent = (result.label || result.source) + " · " + t.restore; chip.title = t.restore;
+        chip.addEventListener("click", function () { setHidden(result.source, false); });
+        bar.appendChild(chip);
+      });
+      var all = document.createElement("button"); all.type = "button"; all.className = "restoreAll"; all.textContent = t.restoreAll;
+      all.addEventListener("click", async function () {
+        try { for (var i = 0; i < hiddenList.length; i++) await callTool("setHidden", { source: hiddenList[i].source, hidden: false }); await tick(); }
+        catch (error) { setStatus("bad", error.message === "no-host" ? t.noHost : t.offline); }
+      });
+      bar.appendChild(all);
+    }
+  }
+
+  async function tick() {
+    try {
+      var snapshot = await callTool("snapshot");
+      renderSnapshot(snapshot);
+      if (!tokensOnly) renderQuota(await callTool("quota"));
+      setStatus("ok", t.live);
+    } catch (error) {
+      setStatus("bad", error.message === "no-host" ? t.noHost : t.offline);
+    }
+  }
+
+  $("settings").addEventListener("submit", async function (event) {
+    event.preventDefault();
+    var state = $("saveState");
+    state.textContent = t.connecting;
+    try {
+      var fields = event.target.querySelectorAll("input");
+      for (var i = 0; i < fields.length; i++) {
+        var value = fields[i].value.trim();
+        if (!value && fields[i].type !== "text") continue;
+        await callTool("saveSettings", { key: fields[i].name, value: value });
+        if (fields[i].type === "password") fields[i].value = "";
+      }
+      state.textContent = t.saved;
+      await tick();
+    } catch (error) {
+      state.textContent = t.saveFailed + (error.message === "tool-error" ? "" : " (" + error.message + ")");
+    }
+  });
+
+  $("theme").addEventListener("click", function () {
+    var next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+    document.documentElement.dataset.theme = next;
+    try { localStorage.setItem("usage-hub-theme", next); } catch (e) {}
+  });
+
+  var locale = window.zcode && window.zcode.locale;
+  if (locale) { language = /^zh/i.test(locale) ? "zh" : "en"; }
+  applyLanguage();
+  setStatus("", t.connecting);
+  tick();
+  setInterval(tick, 2000);
+})();
+</script>
+</body>
+</html>

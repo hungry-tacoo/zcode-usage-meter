@@ -1,0 +1,80 @@
+{
+  "name": "zcode-usage-hub-market",
+  "description": "zcode-usage-hub 插件市场：ZCode 桌面端底栏的会话胶囊、Token 胶囊与可选的子代理胶囊，外加额度面板。",
+  "owner": {
+    "name": "noobxiaomeng"
+  },
+  "plugins": [
+    {
+      "name": "zcode-usage-hub",
+      "source": "./plugins/zcode-usage-hub",
+      "version": "0.4.0",
+      "description": "Shows a session chip with turns, steps and tok/s at the bottom of the ZCode Desktop composer (English UI: turns and tok/s); hover for rate, timing and remaining quota, click for a dashboard, /usage for a report. Subagent usage is listed separately. Install the companion zcode-usage-tokens for the token chip. Requires ZCode 3.18.2+.",
+      "description_i18n": {
+        "en": "Shows a session chip with turns, steps and tok/s at the bottom of the ZCode Desktop composer (English UI: turns and tok/s); hover for rate, timing and remaining quota, click for a dashboard, /usage for a report. Subagent usage is listed separately. Install the companion zcode-usage-tokens for the token chip. Requires ZCode 3.18.2+.",
+        "zh-CN": "在 ZCode 桌面端输入框底部显示会话胶囊（轮数 · 步数 · tok/s）；悬停看速率、耗时与剩余额度，点击打开面板，/usage 输出报告，子代理用量单列一行。Token 胶囊由伴生插件 zcode-usage-tokens 提供（需 ZCode ≥ 3.18.2）。"
+      },
+      "displayName": "Usage & Quota",
+      "displayName_i18n": {
+        "zh-CN": "用量与额度"
+      },
+      "author": {
+        "name": "noobxiaomeng"
+      },
+      "category": "developer-tools",
+      "keywords": [
+        "usage",
+        "quota",
+        "tps",
+        "ttft",
+        "monitor"
+      ]
+    },
+    {
+      "name": "zcode-usage-tokens",
+      "source": "./plugins/zcode-usage-tokens",
+      "version": "0.2.0",
+      "description": "Shows the session's total tokens and cache hit rate at the bottom of the ZCode Desktop composer; hover for turn and session token figures plus a subagent line, click for a tokens-only dashboard. An optional setting merges subagent tokens into the session total. Companion to zcode-usage-hub. Requires ZCode 3.18.2+.",
+      "description_i18n": {
+        "en": "Shows the session's total tokens and cache hit rate at the bottom of the ZCode Desktop composer; hover for turn and session token figures plus a subagent line, click for a tokens-only dashboard. An optional setting merges subagent tokens into the session total. Companion to zcode-usage-hub. Requires ZCode 3.18.2+.",
+        "zh-CN": "在 ZCode 桌面端输入框底部显示会话总 token 与缓存命中率；悬停看本轮 / 会话 token 明细与「子代理 N 个 · X tok」，点击打开只含 token 的精简面板。可选开关把子代理 token 并入会话总 token。zcode-usage-hub 的伴生插件（需 ZCode ≥ 3.18.2）。"
+      },
+      "displayName": "Token Usage",
+      "displayName_i18n": {
+        "zh-CN": "Token 用量"
+      },
+      "author": {
+        "name": "noobxiaomeng"
+      },
+      "category": "developer-tools",
+      "keywords": [
+        "usage",
+        "tokens",
+        "cache"
+      ]
+    },
+    {
+      "name": "zcode-usage-subagents",
+      "source": "./plugins/zcode-usage-subagents",
+      "version": "0.1.0",
+      "description": "Shows a chip with the number of subagents the Agent tool spawned for the conversation and their total tokens at the bottom of the ZCode Desktop composer; hover for steps and token figures, click for a summary panel. The chip is hidden while the conversation has no subagents. Companion to zcode-usage-hub. Requires ZCode 3.18.2+.",
+      "description_i18n": {
+        "en": "Shows a chip with the number of subagents the Agent tool spawned for the conversation and their total tokens at the bottom of the ZCode Desktop composer; hover for steps and token figures, click for a summary panel. The chip is hidden while the conversation has no subagents. Companion to zcode-usage-hub. Requires ZCode 3.18.2+.",
+        "zh-CN": "在 ZCode 桌面端输入框底部显示子代理胶囊（Agent 工具派出的子会话个数 · 合计 token）；悬停看步数与 token 明细，点击打开汇总面板；没有子代理时不显示。zcode-usage-hub 的伴生插件（需 ZCode ≥ 3.18.2）。"
+      },
+      "displayName": "Subagent Usage",
+      "displayName_i18n": {
+        "zh-CN": "子代理用量"
+      },
+      "author": {
+        "name": "noobxiaomeng"
+      },
+      "category": "developer-tools",
+      "keywords": [
+        "usage",
+        "tokens",
+        "subagents"
+      ]
+    }
+  ]
+}
