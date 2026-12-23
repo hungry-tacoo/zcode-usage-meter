@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  STATUS_MAX, STATUS_PX, TOOLTIP_MAX, pickCopy, compact, formatRate, formatDuration, formatPercent, sparkBars,
-  textWidth, sessionStatusText, tokenStatusText, sessionTooltipText, tokenTooltipText, sessionScope,
+  STATUS_MAX, STATUS_PX, TOOLTIP_MAX, CHIP_PX, pickCopy, compact, formatRate, formatDuration, formatPercent, sparkBars,
+  textWidth, chipWidth, levelDot, quotaStatusText, sessionStatusText, tokenStatusText, sessionTooltipText, tokenTooltipText, sessionScope,
   subagentStatusText, subagentTooltipText,
-} from "../plugins/zcode-usage-hub/scripts/format.mjs";
+} from "../plugins/zcode-usage-meter/scripts/format.mjs";
 
 const zh = pickCopy("zh-CN");
 const en = pickCopy("en-US");
@@ -145,8 +145,8 @@ test("no input makes a chip exceed the width budget or the host's 40 characters"
 const sessionView = {
   turns: 3, turnSteps: 2, streaming: false, rate: 43.1, peakTps: 60.2, avgTps: 45, ttftMs: 2204, elapsedMs: 72_000,
   quotas: [{
-    ok: true, label: "DeepSeek", display: { zh: "¥0.61", en: "¥0.61" }, stale: false,
-    detail: { zh: "余额 ¥0.61（充值 ¥0.61 · 赠送 ¥0.00）", en: "Balance ¥0.61 (topped up ¥0.61 · granted ¥0.00)" },
+    ok: true, label: "BigModel Coding Plan 2", display: { zh: "周余91%", en: "wk 91% left" },
+    detail: { zh: "5小时 剩余62% · 本周 剩余91%", en: "5-hour 62% left · weekly 91% left" },
   }],
   quotaNote: null,
 };
@@ -155,52 +155,147 @@ const tokenView = {
   session: { inputTokens: 50_000, outputTokens: 20_000, cacheReadTokens: 45_000, cacheHitRate: 0.9, totalTokens: 70_000 },
 };
 
-test("the session card shows turns, steps, rate, timing and the full quota text", () => {
-  assert.equal(sessionTooltipText(sessionView, zh), [
-    "轮次 3 · 本轮 2 步", "速率 43.1 tok/s · 峰值 60.2 · 均速 45.0", "首字 2.2s · 本轮耗时 1m12s", "DeepSeek 余额 ¥0.61（充值 ¥0.61 · 赠送 ¥0.00）", "", "点击打开用量面板 →",
-  ].join("\n"));
-  assert.equal(sessionTooltipText(sessionView, en), [
-    "Turns 3 · this turn 2 steps", "Rate 43.1 tok/s · peak 60.2", "TTFT 2.2s · turn time 1m12s", "DeepSeek Balance ¥0.61 (topped up ¥0.61 · granted ¥0.00)", "", "Open usage dashboard →",
-  ].join("\n"));
-  assert.match(sessionTooltipText({ ...sessionView, streaming: true }, zh), /^轮次 3 · 本轮 2 步 · 生成中\n/);
+// ── 额度胶囊 ──
+// 窗口按解析结果的形状给：label 全名、short 短名（胶囊用）、剩余比例、总量（决定先后）。
+const window = (name, percentRemaining, total) => ({
+  label: { zh: name === "周" ? "本周" : name === "5h" ? "5小时" : name, en: name === "周" ? "weekly" : name === "5h" ? "5-hour" : name },
+  short: { zh: name, en: name === "周" ? "wk" : name },
+  percentRemaining, total,
+});
+// 一个席位的两个窗口，故意按「周在前」给：胶囊要按窗口由短到长排。
+const seat = (five = 0.62, weekly = 0.913) => [window("周", weekly, 10000), window("5h", five, 2000)];
+
+test("the quota chip shows the seat's two shortest windows as a coloured dot, a short name and the percent left", () => {
+  assert.equal(quotaStatusText({ windows: seat() }, zh), "🟢5h 62% 🟢周 91%");
+  assert.equal(quotaStatusText({ windows: seat() }, en), "🟢5h 62% 🟢wk 91%");
+  // 只有一个窗口时就只显示它；三个窗口只取最短的两个
+  assert.equal(quotaStatusText({ windows: [window("5h", 0.62, 2000)] }, zh), "🟢5h 62%");
+  assert.equal(quotaStatusText({ windows: [window("月", 0.5, 40000), ...seat()] }, zh), "🟢5h 62% 🟢周 91%");
+  // 没有窗口（余额类来源、没解析出来）就没有胶囊文案，由调用方退回轮数写法
+  assert.equal(quotaStatusText({ windows: [] }, zh), null);
+  assert.equal(quotaStatusText({ windows: null }, zh), null);
+  assert.equal(quotaStatusText({ windows: [{ label: { zh: "本周" }, percentRemaining: NaN }] }, zh), null);
 });
 
-test("the session card gives up the long quota text, then the note and legend, before any data row", () => {
-  // detail 人为加长到放不下，逼出「长文案 → 短文案」这一级
-  const quotas = [{
-    ok: true, label: "GLM Coding Plan", display: { zh: "5h余90%", en: "5h 90% left" }, stale: true,
-    detail: {
-      zh: "5小时窗口 剩余90%（2 小时 13 分钟后重置）· 本周窗口 剩余15%（3 天 2 小时后重置）· 月度窗口 剩余60%（12 天后重置）· 额外说明文字用于测试",
-      en: "5-hour window 90% left (resets in 2h 13m) · weekly window 15% left (resets in 3d 2h) · monthly window 60% left · extra text for testing",
-    },
-  }];
-  const wide = { ...sessionView, turns: 12345, turnSteps: 9999, ttftMs: 3_599_000, elapsedMs: 3_599_000, rate: 999.9, peakTps: 999.9, avgTps: 999.9, quotas, quotaNote: null };
-  const text = sessionTooltipText(wide, zh);
-  assert.ok(text.split("\n").length === 6, text);
-  assert.match(text, /\nGLM Coding Plan 5h余90%\* · \*为缓存值\n\n点击打开用量面板 →$/);
+test("the dot is green above 20% left, orange up to 20% and red up to 5%, like the panel's gauges", () => {
+  assert.equal(levelDot(0.201), "🟢");
+  assert.equal(levelDot(0.2), "🟠");
+  assert.equal(levelDot(0.051), "🟠");
+  assert.equal(levelDot(0.05), "🔴");
+  assert.equal(levelDot(0), "🔴");
+  assert.equal(levelDot(NaN), "⚪");
+  assert.equal(quotaStatusText({ windows: [window("5h", 0.03, 2000), window("周", 0.15, 10000)] }, zh), "🔴5h 3% 🟠周 15%");
+});
+
+test("the quota chip gives up the weekly gap, then both gaps, then the weekly name, only when it must", () => {
+  const chip = (five, weekly, copy = zh) => quotaStatusText({ windows: [window("5h", five, 2000), window("周", weekly, 10000)] }, copy);
+  // 两位数：中英文都放得下带空格的写法
+  assert.equal(chip(0.62, 0.913), "🟢5h 62% 🟢周 91%");
+  assert.equal(chip(0.62, 0.913, en), "🟢5h 62% 🟢wk 91%");
+  // 5 小时窗口刚重置（三位数）：先去掉周窗口的空格
+  assert.equal(chip(1, 0.97), "🟢5h 100% 🟢周97%");
+  // 英文的 wk 比汉字宽：带一个三位数时连两个空格都要去掉
+  assert.equal(chip(1, 0.97, en), "🟢5h100% 🟢wk97%");
+  // 两个三位数：周窗口只留彩点和数字
+  assert.equal(chip(1, 1), "🟢5h 100% 🟢100%");
+});
+
+test("the compact chip fits users who enlarged the interface font", () => {
+  // 界面字号调大一档后文字是 13px 而文字区不变：紧凑写法按 13px 的宽度选档，中英文落到的那一档不同
+  assert.equal(quotaStatusText({ windows: seat(), compact: true }, zh), "🟢5h 62% 🟢周91%");
+  // 英文更宽（wk、更长的空格后的数字）：两个空格都去掉还差一点，周窗口只留彩点和数字
+  assert.equal(quotaStatusText({ windows: seat(), compact: true }, en), "🟢5h 62% 🟢91%");
+  // 一个窗口时带空格的写法本来就放得下，不用收紧
+  assert.equal(quotaStatusText({ windows: [window("5h", 0.62, 2000)], compact: true }, zh), "🟢5h 62%");
+  for (const copy of [zh, en]) {
+    for (let step = 0; step <= 20; step++) {
+      const text = quotaStatusText({ windows: seat(step / 20, (20 - step) / 20), compact: true }, copy);
+      assert.ok(chipWidth(text) * 13 / 12 <= 128, `${copy.lang}: ${text} at 13px (${(chipWidth(text) * 13 / 12).toFixed(2)}px)`);
+    }
+  }
+});
+
+test("chipWidth matches what Chromium renders for the chip's characters", () => {
+  // 12px 实测：emoji 16.48、汉字 12、% 10.69、空格 3.56
+  assert.equal(chipWidth("🟢"), 16.48);
+  assert.equal(chipWidth("周"), 12);
+  assert.equal(chipWidth("%"), 10.69);
+  assert.equal(chipWidth(" "), 3.56);
+  assert.ok(Math.abs(chipWidth("🟢5h 62% 🟢周 91%") - 119.67) < 0.02, String(chipWidth("🟢5h 62% 🟢周 91%")));
+  // textWidth 把 emoji 当 12px 的未知字符算，会低估带彩点的文案：所以额度胶囊不用它
+  assert.ok(textWidth("🟢5h 62% 🟢周 91%") < chipWidth("🟢5h 62% 🟢周 91%"));
+});
+
+test("the quota chip budget leaves a margin inside the host's 128px text box", () => {
+  // 宽度是按一种字体实测的；别的平台 / 字体可能略宽，预算比文字区窄 2px，免得刚好卡在边上被截成「…」
+  assert.equal(CHIP_PX, 128 - 2);
+});
+
+test("no percentages make a quota chip exceed the budget, whatever the window names", () => {
+  const names = ["5h", "周", "TOKENS_LIMIT", "u6×2", "SOME_VERY_LONG_WINDOW_NAME"];
+  for (const copy of [zh, en]) {
+    for (let step = 0; step <= 20; step++) {
+      const five = step / 20, weekly = (20 - step) / 20;
+      for (const [a, b] of [["5h", "周"], ["5h", "月"], ["TOKENS_LIMIT", "SOME_LIMIT"], [names[4], names[3]]]) {
+        for (const compact of [false, true]) {
+          const text = quotaStatusText({ windows: [window(a, five, 2000), window(b, weekly, 10000)], compact }, copy);
+          assert.ok(text.length <= STATUS_MAX && chipWidth(text) <= CHIP_PX, `${copy.lang}: ${text} (${chipWidth(text).toFixed(2)}px)`);
+        }
+      }
+    }
+  }
+  // 窗口名长到连一个窗口都放不下：退到只剩最紧窗口的彩点和数字，仍然放得下
+  assert.equal(quotaStatusText({ windows: [window("SOME_VERY_LONG_WINDOW_NAME", 0.15, 1), window("周", 0.9, 2)] }, zh), "🟠15%");
+});
+
+test("the hover card is one line of quota for the current seat, without the source name or turn figures", () => {
+  assert.equal(sessionTooltipText(sessionView, zh), "5小时 剩余62% · 本周 剩余91%\n\n点击打开用量面板 →");
+  assert.equal(sessionTooltipText(sessionView, en), "5-hour 62% left · weekly 91% left\n\nOpen usage dashboard →");
+  // 轮次、步数、速率这些字段给了也不显示：它们在面板里看
+  const busy = { ...sessionView, turns: 99999, turnSteps: 99999, streaming: true, rate: 999.9, peakTps: 999.9, ttftMs: 3_700_000, elapsedMs: 3_700_000 };
+  assert.equal(sessionTooltipText(busy, zh), sessionTooltipText(sessionView, zh));
+});
+
+test("the hover card marks cached values and explains why there is no quota", () => {
+  const stale = { ...sessionView, quotas: [{ ...sessionView.quotas[0], stale: true }] };
+  assert.equal(sessionTooltipText(stale, zh), "5小时 剩余62% · 本周 剩余91%* · *为缓存值\n\n点击打开用量面板 →");
+  assert.equal(sessionTooltipText(stale, en), "5-hour 62% left · weekly 91% left* · *cached\n\nOpen usage dashboard →");
+  // 没有额度结果时写原因（当前 provider 没有额度接口 / 未配置 Key / 查询失败）；什么都没有就只有一个「额度 —」
+  const note = (quotaNote) => `${quotaNote}\n\n点击打开用量面板 →`;
+  assert.equal(sessionTooltipText({ quotas: [], quotaNote: "GLM Coding Plan 未配置 Key" }, zh), note("GLM Coding Plan 未配置 Key"));
+  assert.equal(sessionTooltipText({ quotas: [], quotaNote: "当前 provider 无额度接口" }, zh), note("当前 provider 无额度接口"));
+  assert.equal(sessionTooltipText({ quotas: [], quotaNote: null }, zh), note("额度 —"));
+  assert.equal(sessionTooltipText({ quotas: [], quotaNote: null }, en), "Quota —\n\nOpen usage dashboard →");
+  // 失败的结果（ok: false）不在显示之列，只留原因
+  assert.equal(sessionTooltipText({ quotas: [{ ok: false, label: "DeepSeek", error: "http-401" }], quotaNote: "DeepSeek 查询失败(http-401)" }, zh), note("DeepSeek 查询失败(http-401)"));
 });
 
 test("a quota result without detail falls back to its short text", () => {
   const quotas = [{ ok: true, label: "DeepSeek", display: { zh: "¥0.61", en: "¥0.61" } }];
-  assert.match(sessionTooltipText({ ...sessionView, quotas }, zh), /\nDeepSeek ¥0\.61\n\n点击打开用量面板 →$/);
+  assert.equal(sessionTooltipText({ ...sessionView, quotas }, zh), "¥0.61\n\n点击打开用量面板 →");
 });
 
-test("the session card never exceeds 200 characters and keeps its row count while streaming", () => {
-  const extreme = {
-    turns: 99999, turnSteps: 99999, ttftMs: 3_700_000, elapsedMs: 3_700_000, rate: 999.9, peakTps: 999.9, avgTps: 999.9,
-    quotas: [{
-      ok: true, label: "GLM Coding Plan", display: { zh: "5h余90%", en: "5h 90% left" }, stale: true,
-      detail: { zh: "5小时 剩余90% · 本周 剩余15%", en: "5-hour window 65% left · weekly 15% left" },
-    }],
-    quotaNote: "当前 provider（new-provider-6）没有额度接口，面板里可查看其它已配置的额度来源与重置时间",
+test("the hover card never exceeds 200 characters and always has three lines", () => {
+  const long = {
+    quotas: [{ ok: true, label: "GLM Coding Plan", display: { zh: "周余8%", en: "wk 8% left" }, stale: true,
+      detail: {
+        zh: "5小时窗口 剩余90%（2 小时 13 分钟后重置）· 本周窗口 剩余15%（3 天 2 小时后重置）· 月度窗口 剩余60%（12 天后重置）· 额外说明文字用于测试".repeat(4),
+        en: "5-hour window 90% left (resets in 2h 13m) · weekly window 15% left (resets in 3d 2h) · monthly window 60% left · extra text for testing".repeat(4),
+      } }],
+    quotaNote: "当前 provider（new-provider-6）没有额度接口，面板里可查看其它已配置的额度来源与重置时间".repeat(4),
   };
   for (const copy of [zh, en]) {
-    const idle = sessionTooltipText({ ...extreme, streaming: false }, copy);
-    const busy = sessionTooltipText({ ...extreme, streaming: true }, copy);
-    assert.ok(busy.length <= TOOLTIP_MAX && idle.length <= TOOLTIP_MAX, busy);
-    assert.equal(busy.split("\n").length, idle.split("\n").length);
-    assert.ok(busy.split("\n").length >= 5, busy);
+    const text = sessionTooltipText(long, copy);
+    assert.ok(text.length <= TOOLTIP_MAX, String(text.length));
+    assert.equal(text.split("\n").length, 3, text);
+    assert.ok(text.endsWith(`\n\n${copy.open}`), text);
   }
+  // 备注与图例是可以让出的装饰：放不下时先去备注、再去图例，额度数字保留
+  const noteOnly = sessionTooltipText({ quotas: long.quotas, quotaNote: "当前 provider（new-provider-6）没有额度接口，面板里可查看其它已配置的额度来源与重置时间" }, zh);
+  assert.match(noteOnly, /剩余90%/);
+  const legendOnly = sessionTooltipText({ quotas: long.quotas, quotaNote: null }, zh);
+  assert.match(legendOnly, /剩余90%/);
+  assert.equal(legendOnly.split("\n").length, 3);
 });
 
 test("the token card shows turn and session tokens with the session total", () => {

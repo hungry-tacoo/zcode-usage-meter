@@ -1,5 +1,5 @@
 // ZCode 子代理用量：输入框底栏的子代理胶囊（Agent 工具派出的子会话个数 · 合计 token）+ hover 卡片 + 只含汇总的面板。
-// 主插件 zcode-usage-hub 的第二个伴生插件（宿主限制每个插件一个胶囊）：只读本地 usage 库，不读设置、不联网、不落盘。
+// 主插件 zcode-usage-meter 的第二个伴生插件（宿主限制每个插件一个胶囊）：只读本地 usage 库，不读设置、不联网、不落盘。
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { defaultDbPath } from "./scripts/db.mjs";

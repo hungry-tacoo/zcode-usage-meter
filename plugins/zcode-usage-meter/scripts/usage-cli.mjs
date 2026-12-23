@@ -11,7 +11,7 @@ import { compact, formatDuration, formatPercent, formatRate, sparkBars } from ".
 import { candidateProviderConfigPaths, findProviderConfig, loadProviderRules } from "./credentials.mjs";
 import { createQuotaService } from "./quota.mjs";
 
-export const PLUGIN_NAME = "zcode-usage-hub";
+export const PLUGIN_NAME = "zcode-usage-meter";
 const SHANGHAI = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", hour12: false, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
 // 会话解析顺序：显式参数 → 钩子/运行时注入的环境变量 → 当前目录最近更新的顶层会话 → 全局最近活动的主会话。

@@ -1,4 +1,4 @@
-// ZCode 用量与额度：输入框底栏会话胶囊（轮数 · 步数 · tok/s）+ hover 卡片 + 面板。
+// ZCode 用量与额度：输入框底栏的会话胶囊（当前席位的额度；没有额度时为「轮数 · 步数 · tok/s」）+ hover 卡片 + 面板。
 // 数据只读：本地 usage 库 + 各厂商额度接口；任何数据源失败都只降级显示，不影响客户端。
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -13,7 +13,6 @@ const VIEW_ID = "usage-dashboard";
 const COMMAND_ID = "open-usage-dashboard";
 const REFRESH_MS = 20_000;
 const SETTING_KEYS = new Set(["bigmodelApiKey", "deepseekApiKey", "opencodeGoApiKey", "dataRoot"]);
-const DASH = "—";
 
 const notes = {
   zh: {
@@ -151,20 +150,12 @@ export async function activate(ctx) {
     const turn = snapshot?.turn ?? null;
     const result = state?.providerId ? quota.current(state.providerId) : undefined;
     const rate = live?.rate ?? turn?.tps ?? null;
-    const ttftMs = live?.ttftMs ?? turn?.ttftMs ?? null;
-    // 胶囊（本机补丁 2026-12-23）：有额度就显示当前席位的额度；没有额度结果时退回原来的「轮数 · 步数 · 速率」。
-    const quotaText = result?.ok ? quotaStatusText({ windows: result.windows }, copy) : null;
+    // 胶囊：有额度就显示当前席位的额度（界面字号调大的用户可在设置里改用紧凑写法）；没有额度结果时退回「轮数 · 步数 · 速率」。
+    const quotaText = result?.ok ? quotaStatusText({ windows: result.windows, compact: values.compactQuotaChip === true }, copy) : null;
     return {
       text: quotaText ?? sessionStatusText({ turns: snapshot?.turns.total ?? null, steps: snapshot?.session.requests ?? 0, rate }, copy),
+      // 悬停卡片只有额度一行：当前席位的额度与重置时间；没有额度结果时写原因。
       tooltip: sessionTooltipText({
-        turns: snapshot ? snapshot.turns.total : DASH,
-        turnSteps: turn?.completedSegments ?? 0,
-        streaming: live?.streaming === true,
-        rate,
-        peakTps: turn?.peakTps ?? null,
-        avgTps: turn?.avgTps ?? null,
-        ttftMs,
-        elapsedMs: turn?.elapsedMs ?? null,
         quotas: result?.ok ? [result] : [],
         quotaNote: quotaNote(state, result, state?.providerId ? quota.sourceFor(state.providerId) : undefined),
       }, copy),
@@ -308,12 +299,16 @@ export async function activate(ctx) {
         },
       },
       // 面板隐藏 / 恢复一张来源卡片：写入插件数据目录的 hidden-sources.json，返回最新隐藏列表。
+      // 只认当前存在的来源实例；来源被删掉或换了 Key 之后，留下的旧 id 顺手清掉。
       setHidden: {
         run: async (input) => {
           const source = typeof input?.source === "string" ? input.source.trim() : "";
           if (!source) throw new Error("source is required");
+          const known = new Set(quota.withKeys());
           if (input.hidden === false) hiddenSources.delete(source);
-          else hiddenSources.add(source);
+          else if (known.has(source)) hiddenSources.add(source);
+          else throw new Error(`Unknown source: ${source}`);
+          for (const id of [...hiddenSources]) if (!known.has(id)) hiddenSources.delete(id);
           writeHidden([...hiddenSources]);
           return { hidden: [...hiddenSources] };
         },

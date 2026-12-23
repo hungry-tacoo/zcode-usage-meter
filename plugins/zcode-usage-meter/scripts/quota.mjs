@@ -10,18 +10,20 @@ export const providers = [deepseek, glmPlan, opencodeGo];
 
 const usableKey = (value) => (typeof value === "string" && value.trim() && !value.startsWith("enc:") ? value.trim() : null);
 
-// key 的短指纹（SHA-256 前 8 位）：只用来区分实例，不可逆，不会出现在结果里。
+// key 的短指纹（SHA-256 前 8 位）：只用来区分同一来源下的多把 key；由指纹反推 key 不可行，结果与缓存文件里只出现这个后缀。
 const keyTag = (key) => createHash("sha256").update(key).digest("hex").slice(0, 8);
 
 export function createQuotaService({ fetch: fetchImpl = globalThis.fetch, now = Date.now, storage = null, timeoutMs = 10_000, log = () => {} } = {}) {
   const byId = new Map(providers.map((provider) => [provider.id, provider]));
-  const keys = new Map(); // source id → 明文 key（只在内存）
-  const hints = new Map(); // source id → { baseUrl }，用于选国际站端点
-  const lastGood = new Map(); // source id → 最近一次成功结果
-  const latest = new Map(); // source id → 最近一次返回的结果（含失败 / stale）
+  const keys = new Map(); // provider id → 明文 key（该来源的第一把，只在内存）
+  const hints = new Map(); // provider id → { baseUrl }，实例没有自己的地址时用它选端点
+  const lastGood = new Map(); // 实例 id → 最近一次成功结果
+  const latest = new Map(); // 实例 id → 最近一次返回的结果（含失败 / stale）
   const inFlight = new Map(); // 实例 id → 进行中的请求
   let rules = new Map();
-  let instances = []; // 来源实例：{ provider, id, tag, key, providerId, label }
+  // 来源实例 = provider + 一把 key。同一来源下不同 key 的额度各自独立（如两个 GLM Coding Plan 席位），
+  // id 为「provider id @ key 指纹」；手动填在设置里、没有对应 provider 规则的 key 沿用 provider 自己的 id。
+  let instances = [];
 
   let saved = null;
   try {
@@ -30,7 +32,6 @@ export function createQuotaService({ fetch: fetchImpl = globalThis.fetch, now = 
     log(error);
   }
   for (const [id, result] of Object.entries(saved ?? {})) {
-    // 旧缓存里来源本身的 id（不带 @指纹）也保留，作为对应实例的兜底。
     if (result?.ok && byId.has(id.split("@")[0])) lastGood.set(id, result);
   }
 
@@ -42,12 +43,12 @@ export function createQuotaService({ fetch: fetchImpl = globalThis.fetch, now = 
     }
   }
 
-  async function request(provider, key, account, identity = {}) {
+  async function request(provider, key, account, identity) {
     let json;
     try {
       // provider 自带 fetchJson 时由它决定请求几次、带什么头（如 glm-plan 的个人版 → 团队版回退）。
       if (provider.fetchJson) {
-        json = await provider.fetchJson({ fetch: fetchImpl, key, hint: { ...account }, timeoutMs });
+        json = await provider.fetchJson({ fetch: fetchImpl, key, hint: { ...account }, timeoutMs, now });
       } else {
         const response = await fetchImpl(provider.url({ ...account }), { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(timeoutMs) });
         if (!response.ok) throw new Error(`http-${response.status}`);
@@ -61,22 +62,32 @@ export function createQuotaService({ fetch: fetchImpl = globalThis.fetch, now = 
     const result = provider.parse(json, { fetchedAt: now() });
     if (!result) throw new Error("parse");
     // 实例结果带上自己的 id 与标签，面板和 /usage 就能区分同来源的不同 key。
-    return identity.id ? { ...result, source: identity.id, label: identity.label ?? result.label } : result;
+    return { ...result, source: identity.id, label: identity.label ?? result.label };
   }
 
-  // 一个来源实例 = provider + key。按实例缓存、合并并发、回退旧值，互不干扰。
+  // 一个实例一份缓存、一个并发合并、一份旧值回退，实例之间互不干扰。
   async function refreshInstance(instance, account = {}) {
     const { provider, id } = instance;
-    const good = lastGood.get(id);
+    let good = lastGood.get(id);
+    // 旧版缓存按来源存（id 不带指纹）：该来源只有这一个实例时，那份结果就当作这个实例的历史值。
+    const legacy = lastGood.get(provider.id);
+    if (!good && legacy && instancesOf(provider.id).length === 1) {
+      good = { ...legacy, source: id, label: instance.label ?? legacy.label };
+      lastGood.set(id, good);
+    }
     if (good && now() - good.fetchedAt < provider.ttlMs) {
       latest.set(id, good);
       return good;
     }
-    if (!instance.key) return latest.set(id, { ...failResult(provider, "no-key", now()), source: id, label: instance.label }).get(id);
+    if (!instance.key) {
+      const failed = { ...failResult(provider, "no-key", now()), source: id, label: instance.label };
+      latest.set(id, failed);
+      return failed;
+    }
     if (!inFlight.has(id)) {
-      // account.providerId：同一来源的不同账号可能要打不同端点（如 z.ai 国际站），实例自己的 providerId 兜底。
-      const account2 = { ...account, providerId: account.providerId ?? instance.providerId };
-      inFlight.set(id, request(provider, instance.key, { ...hints.get(provider.id), ...account2 }, { id, label: instance.label }).then(
+      // 实例自己记着 provider 规则里的 providerId / baseUrl（如 z.ai 国际站）；手动填的 key 没有规则，才用当前会话的 provider。
+      const hint = { baseUrl: instance.baseUrl ?? hints.get(provider.id)?.baseUrl, providerId: instance.providerId ?? account.providerId ?? null };
+      inFlight.set(id, request(provider, instance.key, hint, instance).then(
         (result) => { lastGood.set(id, result); persist(); return result; },
         // 失败回退上次成功值并标 stale；从未成功过才返回失败。
         (error) => (good ? { ...good, stale: true } : { ...failResult(provider, error.message, now()), source: id, label: instance.label }),
@@ -87,24 +98,17 @@ export function createQuotaService({ fetch: fetchImpl = globalThis.fetch, now = 
     return result;
   }
 
-  const instancesOf = (sourceId) => instances.filter((item) => item.provider.id === sourceId);
+  const instancesOf = (providerId) => instances.filter((item) => item.provider.id === providerId);
+  // 来源自己的 id 且当前没有任何实例：按来源本身走一遍，得到「未配置 Key」的结果。
+  const sourceOnly = (id) => ({ provider: byId.get(id), id, key: keys.get(id), providerId: null, baseUrl: null, label: byId.get(id).label });
 
-  // 应展示的 id 列表：各来源的实例；没有实例的来源用自己的 id（有 key 或有历史值时）；缓存里的旧 id 也保留。
+  // 应展示的 id 列表：各来源的实例；没有实例、但以前查过或有手动 key 的来源用自己的 id。
   function withKeyIds() {
     const ids = new Set(instances.map((item) => item.id));
     for (const provider of providers) {
       if (!instancesOf(provider.id).length && (keys.has(provider.id) || lastGood.has(provider.id))) ids.add(provider.id);
     }
-    for (const id of lastGood.keys()) if (byId.has(id.split("@")[0])) ids.add(id);
     return [...ids];
-  }
-
-  // 来源 id → 该来源下的全部实例；实例 id（带 @指纹）→ 它自己。
-  async function refreshOne(id, account = {}) {
-    const list = instancesOf(id);
-    if (!list.length && byId.has(id)) return refreshInstance({ provider: byId.get(id), id, key: keys.get(id), providerId: null, label: byId.get(id).label }, account);
-    const results = await Promise.all(list.map((item) => refreshInstance(item, account)));
-    return results.find((result) => result.ok) ?? results[0];
   }
 
   return {
@@ -123,49 +127,50 @@ export function createQuotaService({ fetch: fetchImpl = globalThis.fetch, now = 
         else keys.delete(provider.id);
         hints.set(provider.id, hint ?? {});
       }
-      // 本机补丁（2026-12-23）：同一来源下不同 key 的额度各自独立（如两个 GLM Coding Plan 席位），
-      // 每个 key 记成一个「来源实例」：source id 加上 key 指纹后缀，标签用 provider 规则里的名字。
-      // 面板、悬停卡片和 /usage 本来就按来源逐行列出，所以不用改界面。
+      // provider 规则里每把明文 key 记成一个实例，标签用规则里的 provider 名字。
       instances = [];
       const manual = new Map(providers.map((provider) => [provider.id, usableKey(values[provider.settingsKey])]));
+      const add = (provider, key, extra) => {
+        if (instances.some((item) => item.provider === provider && item.tag === keyTag(key))) return;
+        instances.push({ provider, id: extra.providerId ? `${provider.id}@${keyTag(key)}` : provider.id, tag: keyTag(key), key, ...extra });
+      };
       for (const rule of rules.values()) {
         const provider = classifyProvider(rule.providerId, rules, providers)?.provider;
-        if (!provider || !usableKey(rule.apiKey)) continue;
-        const tag = keyTag(rule.apiKey);
-        if (instances.some((item) => item.provider === provider && item.tag === tag)) continue;
-        instances.push({ provider, id: `${provider.id}@${tag}`, tag, key: rule.apiKey, providerId: rule.providerId, label: rule.providerName || provider.label });
+        if (provider && usableKey(rule.apiKey)) add(provider, rule.apiKey, { providerId: rule.providerId, baseUrl: rule.baseUrl, label: rule.providerName || provider.label });
       }
       // 手动填在插件设置里的 key（没有对应规则时）沿用来源本身的 id。
       for (const provider of providers) {
         const key = manual.get(provider.id);
-        if (!key || instances.some((item) => item.provider === provider && item.tag === keyTag(key))) continue;
-        instances.push({ provider, id: provider.id, tag: keyTag(key), key, providerId: null, label: provider.label });
+        if (key) add(provider, key, { providerId: null, baseUrl: null, label: provider.label });
       }
+      // 缓存里已经没有对应实例的条目（那把 key 被删掉或换掉了）顺手清掉。
+      for (const id of [...lastGood.keys()]) if (id.includes("@") && !instances.some((item) => item.id === id)) lastGood.delete(id);
     },
     sourceFor: (providerId) => classifyProvider(providerId, rules, providers)?.provider ?? null,
-    // 返回给定来源的最新结果；按 TTL 决定是否真的发请求。
-    // providerId 是当前会话的 provider：同一来源的不同账号要打不同端点（如 z.ai 国际站）。
-    // 来源下有多个实例（多把 key）时每个实例各返回一条。
+    // 刷新并返回给定来源的最新结果；按 TTL 决定是否真的发请求。
+    // providerId 是当前会话的 provider：同一来源的不同账号可能要打不同端点（如 z.ai 国际站）。
+    // 传来源 id 刷新该来源下的全部实例；传实例 id（带 @指纹）只刷新它自己。手动填的 key 沿用来源本身的 id，
+    // 所以「是不是实例 id」不能只看实例表：来源自己的 id 一律按来源处理。
     refresh: (sourceIds, { providerId } = {}) => {
       const source = providerId ? classifyProvider(providerId, rules, providers)?.provider : null;
-      const ids = [...new Set(sourceIds)].filter((id) => byId.has(id.split("@")[0]));
+      const ids = [...new Set(sourceIds)].filter((id) => byId.has(id) || instances.some((item) => item.id === id));
       return Promise.all(ids.flatMap((id) => {
         const account = source?.id === id.split("@")[0] ? { providerId } : {};
-        // 实例 id（带 @指纹）只刷新它自己；来源 id 刷新该来源下的全部实例。
-        const own = instances.find((item) => item.id === id);
-        const list = own ? [own] : instancesOf(id);
-        if (list.length) return list.map((item) => refreshInstance(item, account));
-        return [refreshInstance({ provider: byId.get(id), id, key: keys.get(id), providerId: null, label: byId.get(id).label }, account)];
+        const own = byId.has(id) ? null : instances.find((item) => item.id === id);
+        const list = instancesOf(id).length ? instancesOf(id) : [own ?? sourceOnly(id)];
+        return list.map((item) => refreshInstance(item, account));
       }));
     },
     // 有 key 或有历史值的来源（面板应展示的全部）：来源 id 或实例 id。
     withKeys: () => withKeyIds(),
     all: () => withKeyIds().map((id) => latest.get(id)).filter(Boolean),
-    // 当前会话 provider 对应的实例（按 providerId 或 key 匹配）；没有实例时退回来源本身。
+    // 当前会话 provider 对应的实例的最新结果；没有对应实例时退回来源本身（手动填的 key）。
+    // 多个 provider 配了同一把 key 时它们共用一个实例：按 providerId 找不到就按 key 指纹找。
     current: (providerId) => {
       const provider = classifyProvider(providerId, rules, providers)?.provider;
       if (!provider) return undefined;
-      const own = instances.find((item) => item.provider === provider && item.providerId === providerId);
+      const tag = usableKey(rules.get(providerId)?.apiKey) ? keyTag(rules.get(providerId).apiKey) : null;
+      const own = instances.find((item) => item.provider === provider && (item.providerId === providerId || (tag && item.tag === tag)));
       return latest.get(own?.id ?? provider.id);
     },
   };

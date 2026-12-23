@@ -1,14 +1,14 @@
 # zcode-usage-tokens（Token 用量）
 
-`zcode-usage-hub` 的伴生插件：在 ZCode 桌面端输入框底栏显示 **Token 胶囊**「`6.4M tok · 命中 99%`」，悬停看本轮 / 会话的 token 明细，点击打开只含 token 的精简面板。需 ZCode ≥ 3.18.2（扩展 API 1.4.0）。
+`zcode-usage-meter` 的伴生插件：在 ZCode 桌面端输入框底栏显示 **Token 胶囊**「`6.4M tok · 命中 99%`」，悬停看本轮 / 会话的 token 明细，点击打开只含 token 的精简面板。需 ZCode ≥ 3.18.2（扩展 API 1.4.0）。
 
-宿主规定每个插件在底栏只能放一个胶囊，所以 token 用量单独做成一个插件，与会话胶囊（`zcode-usage-hub` 提供）并排显示。
+宿主规定每个插件在底栏只能放一个胶囊，所以 token 用量单独做成一个插件，与额度胶囊（`zcode-usage-meter` 提供；当前 provider 没有额度接口时显示轮数 · 步数 · tok/s）并排显示。
 
 ## 功能
 
 - **Token 胶囊**：会话总 token（输入 + 输出，紧凑显示）与缓存命中率（取整）。长度按宿主实际字体的实测宽度控制，默认界面字号与调大一档（15px）下不会被宿主截断；放不下时依次把「命中率」缩成「命中」、去掉「命中」后面的空格、去掉总 token 的小数。界面字号调到 16px 及以上时，较长的文案会被截断。
 - **悬停卡片**：本轮与会话的输入 / 输出 / 缓存命中 token 数、命中率与会话合计；有子代理时多一行「子代理 N 个 · X tok」。
-- **面板**：输入 / 输出 / 缓存命中 / 命中率四个 KPI，本轮与会话的 token 明细、子代理一行。
+- **面板**：输入 / 输出 / 缓存命中 / 命中率四个 KPI，本轮与会话的 token 明细（带色标）与命中率进度条、会话合计、子代理一行。与主插件共用同一套面板布局，只显示 token 相关的内容。
 
 ## 配置
 
@@ -28,8 +28,8 @@
 
 ## 开发
 
-`scripts/` 与 `dashboard/` 是主插件 `zcode-usage-hub` 同名文件的生成副本（插件各自独立安装，不能跨插件引用）。改了主插件的这些文件后在仓库根目录运行 `npm run sync`；`tests/companion-sync.test.mjs` 会检查两边是否一致。
+`scripts/` 与 `dashboard/` 是主插件 `zcode-usage-meter` 同名文件的生成副本（插件各自独立安装，不能跨插件引用）。改了主插件的这些文件后在仓库根目录运行 `npm run sync`；`tests/companion-sync.test.mjs` 会检查两边是否一致。
 
 ## License
 
-MIT
+MIT，见仓库根目录的 [LICENSE](../../LICENSE)。

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createUsageDb } from "./helpers.mjs";
-import { readSessionSnapshot } from "../plugins/zcode-usage-hub/scripts/stats.mjs";
+import { readSessionSnapshot } from "../plugins/zcode-usage-meter/scripts/stats.mjs";
 
 const segment = { startedAt: 0, firstTokenAt: 100, completedAt: 1100, durationMs: 1100, ttftMs: 800, output: 100 };
 

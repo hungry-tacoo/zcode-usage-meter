@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createUsageDb } from "./helpers.mjs";
-import { buildReport, readPluginOptions, resolveSessionId } from "../plugins/zcode-usage-hub/scripts/usage-cli.mjs";
+import { buildReport, readPluginOptions, resolveSessionId } from "../plugins/zcode-usage-meter/scripts/usage-cli.mjs";
 
 const segment = { startedAt: 0, firstTokenAt: 100, completedAt: 1100, durationMs: 1100, ttftMs: 800, output: 100, providerId: "deepseek", modelId: "deepseek-chat" };
 
@@ -78,6 +78,6 @@ test("readPluginOptions reads this plugin's options from the CLI config", (t) =>
   t.after(() => rmSync(home, { recursive: true, force: true }));
   assert.deepEqual(readPluginOptions(home), {});
   mkdirSync(join(home, ".zcode", "cli"), { recursive: true });
-  writeFileSync(join(home, ".zcode", "cli", "config.json"), JSON.stringify({ plugins: { options: { "zcode-usage-hub": { bigmodelApiKey: "k" } } } }));
+  writeFileSync(join(home, ".zcode", "cli", "config.json"), JSON.stringify({ plugins: { options: { "zcode-usage-meter": { bigmodelApiKey: "k" } } } }));
   assert.deepEqual(readPluginOptions(home), { bigmodelApiKey: "k" });
 });

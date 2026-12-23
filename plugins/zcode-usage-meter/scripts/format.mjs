@@ -93,34 +93,32 @@ function fitStatus(candidates) {
   return text;
 }
 
-// 额度胶囊（本机补丁 2026-12-23）：当前会话席位的两个窗口，各一个「彩点 + 窗口名 + 空格 + 剩余百分比」，窗口间留一个空格。
-// 彩点颜色与面板环形仪表同规则：剩余 ≤5% 红、≤20% 橙、其余绿。宿主只给纯文本（≤40 字符、约 118px），
-// 画不了真正的环形仪表，emoji 彩点是唯一不依赖字体的着色办法。
-// 宽度实测（无头 Chromium，12px）：一个 emoji 约 16.5px、一个汉字 12px，文字区上限 128px。
-// 用户 2026-12-23 选的写法是「🔴5h 100% 🟢周 97%」：两个彩点都保留、名字和数字之间留空格（界面标签不是文章，按可读性来），
-// 只有三位数（刚重置的 100%）放不下，那时按「去周窗口的空格 → 去两个空格 → 去窗口名」依次退让。
-const levelDot = (ratio) => (!Number.isFinite(ratio) ? "⚪" : ratio <= 0.05 ? "🔴" : ratio <= 0.2 ? "🟠" : "🟢");
-// 胶囊文案的真实宽度（无头 Chromium 12px 实测；逐字符相加与整体测量相差 <0.1px）：
-// emoji 16.48、汉字 12、% 10.69、空格 3.56、· 2.89；拉丁字母与数字用 ASCII_WIDTHS（微软雅黑，比实测略宽，只会高估）。
-// textWidth 对带 emoji 的这段文案估得过大，所以这里单独算。上限用文字区的真实宽度 128px
-// （胶囊 160px − 边框 2 − 内边距 12 − 图标 14 − 间距 4）。
-const CHIP_PX = 128;
+// 额度胶囊：当前会话席位的两个窗口，各一个「彩点 + 窗口名 + 空格 + 剩余百分比」，窗口间留一个空格，如「🟢5h 62% 🟢周 91%」。
+// 彩点颜色与面板环形仪表同规则：剩余 ≤5% 红、≤20% 橙、其余绿。宿主只给纯文本，画不了真正的环形仪表，
+// emoji 彩点是不依赖样式的着色办法。
+export const levelDot = (ratio) => (!Number.isFinite(ratio) ? "⚪" : ratio <= 0.05 ? "🔴" : ratio <= 0.2 ? "🟠" : "🟢");
+
+// 宿主胶囊的文字区实测 128px（160 − 边框 2 − 内边距 12 − 图标 14 − 间距 4）。宽度按无头 Chromium 12px 的实测值逐字符相加
+// （与整体测量相差 <0.1px）：emoji 16.48、汉字 12、% 10.69、空格 3.56；拉丁字母与数字用 ASCII_WIDTHS。
+// textWidth 把每个 emoji 都按 12px 算，会低估带彩点的文案，所以这里单独算。上限再留 2px 余量给其它平台 / 字体的宽度差异，
+// 免得刚好卡在边上被宿主截成「…」。
+export const CHIP_PX = 126;
+const EMOJI_PX = 16.48;
 const MEASURED_PX = new Map([[0x25, 10.69], [0x20, 3.56], [0xb7, 2.89], [0x2026, 9.77]]);
-function chipWidth(text) {
+export function chipWidth(text) {
   let total = 0;
   for (const char of String(text)) {
     const code = char.codePointAt(0);
     if (MEASURED_PX.has(code)) total += MEASURED_PX.get(code);
     else if (code >= 32 && code < 128) total += ASCII_WIDTHS[code - 32] / 100;
-    else total += code >= 0x1f000 ? 16.48 : 12; // emoji / 其他（汉字等）
+    else total += code >= 0x1f000 ? EMOJI_PX : 12; // emoji / 其他（汉字等）
   }
   return total;
 }
 const chipName = (window, lang) => window.short?.[lang] ?? window.label?.[lang] ?? "";
 const chipPct = (window) => `${wholePercent(window.percentRemaining)}%`;
-const widthOf = (text) => chipWidth(text);
 
-export function quotaStatusText({ windows }, copy) {
+export function quotaStatusText({ windows, compact = false }, copy) {
   // 窗口对象没有 number / unit 字段（解析时没保留），按总量升序 = 窗口由短到长（5 小时在周之前）。
   const list = (windows ?? []).filter((window) => window?.label && Number.isFinite(window.percentRemaining))
     .sort((a, b) => (a.total ?? Infinity) - (b.total ?? Infinity));
@@ -128,9 +126,12 @@ export function quotaStatusText({ windows }, copy) {
   const { lang } = copy;
   const [first, second] = list;
   const tightest = list.reduce((best, window) => (window.percentRemaining < best.percentRemaining ? window : best), list[0]);
-  const fits = (text) => widthOf(text) <= CHIP_PX && text.length <= STATUS_MAX;
+  // 紧凑写法（界面字号调大时用）：文字变成 13px 而文字区不变，预算按比例收紧，自然落到放得下的那一档。
+  const budget = compact ? CHIP_PX * 12 / 13 : CHIP_PX;
+  const fits = (text) => chipWidth(text) <= budget && text.length <= STATUS_MAX;
   const part = (window, gap) => `${levelDot(window.percentRemaining)}${chipName(window, lang)}${gap}${chipPct(window)}`;
   const bare = (window) => `${levelDot(window.percentRemaining)}${chipPct(window)}`;
+  // 由宽到窄依次退让：去周窗口的空格 → 去两个空格 → 周窗口只留彩点和数字 → 只留第一个窗口 → 只留最紧窗口的彩点和数字。
   const candidates = second ? [
     `${part(first, " ")} ${part(second, " ")}`,
     `${part(first, " ")} ${part(second, "")}`,
@@ -138,6 +139,7 @@ export function quotaStatusText({ windows }, copy) {
     `${part(first, " ")} ${bare(second)}`,
     part(first, " "),
     part(tightest, " "),
+    bare(tightest),
   ] : [part(first, " "), part(first, ""), bare(first)];
   return candidates.find(fits) ?? candidates.at(-1);
 }
@@ -162,14 +164,13 @@ export function subagentStatusText({ sessions, totalTokens }, copy) {
   return fitStatus(copy.subagentCandidates({ count: sessions, total: compact(totalTokens), shortTotal: compactWhole(totalTokens) }));
 }
 
-// 备注与 stale 图例是可以让出的装饰：放不下时先去备注、再去图例（数值上的 * 保留）。detail 取带全部窗口的长文案。
-// showName=false（会话悬浮卡片）时不写来源名：卡片只显示当前会话席位的额度。
-function quotaRow(view, copy, { detail = false, note = true, legend = true, showName = true } = {}) {
+// 额度一行：有成功结果的来源各一段（detail 带全部窗口，缺时退回短文案 display），缓存值带 *；备注与 stale 图例是可让出的装饰。
+function quotaRow(view, copy, { note = true, legend = true } = {}) {
   const { lang } = copy;
   const shown = (view.quotas ?? []).filter((quota) => quota?.ok && quota.display?.[lang]);
   const remark = note && view.quotaNote ? view.quotaNote : null;
   if (!shown.length) return remark ?? copy.noQuota;
-  const text = shown.map((quota) => `${showName && quota.label ? `${quota.label} ` : ""}${detail ? quota.detail?.[lang] ?? quota.display[lang] : quota.display[lang]}${quota.stale ? "*" : ""}`).join(" · ");
+  const text = shown.map((quota) => `${quota.detail?.[lang] ?? quota.display[lang]}${quota.stale ? "*" : ""}`).join(" · ");
   const key = legend && shown.some((quota) => quota.stale) ? ` · ${copy.staleLegend}` : "";
   return text + key + (remark ? ` · ${remark}` : "");
 }
@@ -223,12 +224,6 @@ const chinese = {
   staleLegend: "*为缓存值",
   open: "点击打开用量面板 →",
   openTokens: "点击打开 Token 面板 →",
-  sessionRows: (view) => [
-    `轮次 ${view.turns} · 本轮 ${view.turnSteps} 步${view.streaming ? " · 生成中" : ""}`,
-    `速率 ${formatRate(view.rate)} tok/s · 峰值 ${formatRate(view.peakTps)} · 均速 ${formatRate(view.avgTps)}`,
-    `首字 ${formatDuration(view.ttftMs)} · 本轮耗时 ${formatDuration(view.elapsedMs)}`,
-    quotaRow(view, chinese, { detail: true }),
-  ],
   // 合计行之后是子代理行：只在确有子代理且数据可用时出现；并入时合计行写明口径。
   tokenRows: (view) => [
     `本轮 输入 ${count(view.turn?.inputTokens)} · 输出 ${count(view.turn?.outputTokens)} · 缓存命中 ${count(view.turn?.cacheReadTokens)}（${hitRate(view.turn?.cacheHitRate)}）`,
@@ -249,7 +244,6 @@ const chinese = {
   ],
 };
 
-// 英文卡片与中文同为 4 行，速率行不带均速。
 const english = {
   lang: "en",
   // 英文单词长，「N turns N steps · R tok/s」最窄也在 130px 以上，放不进步数；步数在悬停卡片与面板里看。
@@ -263,12 +257,6 @@ const english = {
   staleLegend: "*cached",
   open: "Open usage dashboard →",
   openTokens: "Open token dashboard →",
-  sessionRows: (view) => [
-    `Turns ${view.turns} · this turn ${view.turnSteps} steps${view.streaming ? " · generating" : ""}`,
-    `Rate ${formatRate(view.rate)} tok/s · peak ${formatRate(view.peakTps)}`,
-    `TTFT ${formatDuration(view.ttftMs)} · turn time ${formatDuration(view.elapsedMs)}`,
-    quotaRow(view, english, { detail: true }),
-  ],
   tokenRows: (view) => [
     `Turn in ${count(view.turn?.inputTokens)} · out ${count(view.turn?.outputTokens)} · cached ${count(view.turn?.cacheReadTokens)} (${hitRate(view.turn?.cacheHitRate)})`,
     `Session in ${count(view.session?.inputTokens)} · out ${count(view.session?.outputTokens)} · cached ${count(view.session?.cacheReadTokens)} (${hitRate(view.session?.cacheHitRate)})`,
@@ -296,15 +284,15 @@ function composeCard(layouts, headline, open) {
   return [...chosen, "", open].join("\n");
 }
 
-// 会话卡片（本机补丁 2026-12-23）：只显示当前会话席位的额度，不写来源名；轮次 / 速率 / 首字留在面板里看。
-// 让出顺序：去备注 → 去 stale 图例（额度数字始终保留）。
+// 会话悬浮卡片：一行当前席位的额度（带各窗口的剩余比例，不写来源名）+ 空行 + 引导行。轮次 / 速率 / 首字在面板里看。
+// 超过 200 字符时依次让出：备注 → stale 图例（额度数字始终保留），最后把这一行截到放得下。
 export function sessionTooltipText(view, copy) {
-  const layouts = [
-    quotaRow(view, copy, { detail: true, showName: false }),
-    quotaRow(view, copy, { detail: true, showName: false, note: false }),
-    quotaRow(view, copy, { detail: true, showName: false, note: false, legend: false }),
+  const lines = [
+    quotaRow(view, copy),
+    quotaRow(view, copy, { note: false }),
+    quotaRow(view, copy, { note: false, legend: false }),
   ];
-  const chosen = layouts.find((lines) => fitsCard([lines], copy.open)) ?? layouts[2].slice(0, TOOLTIP_MAX - copy.open.length - 2);
+  const chosen = lines.find((line) => fitsCard([line], copy.open)) ?? lines[2].slice(0, TOOLTIP_MAX - copy.open.length - 2);
   return composeCard([[chosen]], chosen, copy.open);
 }
 

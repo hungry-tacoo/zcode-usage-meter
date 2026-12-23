@@ -18,7 +18,7 @@ let stale = 0;
 for (const [plugin, files] of Object.entries(TARGETS)) {
   for (const file of files) {
     total++;
-    const content = readFileSync(join(root, "plugins/zcode-usage-hub", file));
+    const content = readFileSync(join(root, "plugins/zcode-usage-meter", file));
     const target = join(root, "plugins", plugin, file);
     let same = false;
     try {

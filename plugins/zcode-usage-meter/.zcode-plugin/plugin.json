@@ -1,0 +1,103 @@
+{
+  "name": "zcode-usage-meter",
+  "version": "1.0.0",
+  "description": "Shows the remaining GLM Coding Plan quota of the current seat at the bottom of the ZCode Desktop composer (🟢5h 62% 🟢wk 91%); hover for each window's remaining quota and reset time, click for a dashboard with gauges, turn and session statistics, every configured seat and balance, /usage for a report. Falls back to turns, steps and tok/s when the provider has no quota API. Supports team plans and several keys. Install the companion zcode-usage-tokens for the token chip. Requires ZCode 3.18.2+.",
+  "description_i18n": {
+    "en": "Shows the remaining GLM Coding Plan quota of the current seat at the bottom of the ZCode Desktop composer (🟢5h 62% 🟢wk 91%); hover for each window's remaining quota and reset time, click for a dashboard with gauges, turn and session statistics, every configured seat and balance, /usage for a report. Falls back to turns, steps and tok/s when the provider has no quota API. Supports team plans and several keys. Install the companion zcode-usage-tokens for the token chip. Requires ZCode 3.18.2+.",
+    "zh-CN": "在 ZCode 桌面端输入框底部显示当前席位的 GLM Coding Plan 剩余额度（🟢5h 62% 🟢周 91%）；悬停看各窗口的剩余与重置时间，点击打开面板（环形仪表、本轮 / 会话统计、全部席位与余额），/usage 输出报告。当前 provider 没有额度接口时退回「轮数 · 步数 · tok/s」。支持团队套餐与多把 Key。Token 胶囊由伴生插件 zcode-usage-tokens 提供（需 ZCode ≥ 3.18.2）。"
+  },
+  "author": {
+    "name": "hungry-tacoo"
+  },
+  "license": "MIT",
+  "keywords": [
+    "usage",
+    "quota",
+    "glm",
+    "coding-plan",
+    "tps",
+    "ttft",
+    "tokens",
+    "cache",
+    "monitor"
+  ],
+  "commands": "commands",
+  "extension": {
+    "engines": {
+      "zcode": "^1.4.0"
+    },
+    "main": "./extension.mjs",
+    "activationEvents": [
+      "onAvailable"
+    ],
+    "contributes": {
+      "commands": [
+        {
+          "id": "open-usage-dashboard",
+          "title": {
+            "zh-CN": "打开用量面板",
+            "en-US": "Open usage dashboard"
+          }
+        }
+      ],
+      "views": [
+        {
+          "id": "usage-dashboard",
+          "title": {
+            "zh-CN": "用量与额度",
+            "en-US": "Usage & Quota"
+          },
+          "icon": "activity"
+        }
+      ]
+    }
+  },
+  "slots": {
+    "composer.status": [
+      {
+        "id": "usage",
+        "icon": "clock",
+        "order": -1,
+        "target": {
+          "command": "open-usage-dashboard"
+        }
+      }
+    ]
+  },
+  "userConfig": {
+    "bigmodelApiKey": {
+      "title": "GLM Coding Plan API Key（可选）",
+      "description": "默认自动读取 ZCode 里 BigModel / z.ai provider 的明文 Key，每个 provider 是一个独立席位，通常不用填。只在自动读取失败（卡片显示「未配置 Key」，常见于用 OAuth 账号登录、凭据被加密）或想额外查一把 Key 时填写；国内站 open.bigmodel.cn 与国际站 api.z.ai 均可。",
+      "type": "string",
+      "sensitive": true,
+      "required": false
+    },
+    "deepseekApiKey": {
+      "title": "DeepSeek API Key（可选覆盖）",
+      "description": "默认自动读取 ZCode 里 DeepSeek provider 的明文 Key；仅在自动发现失败时填写。",
+      "type": "string",
+      "sensitive": true,
+      "required": false
+    },
+    "opencodeGoApiKey": {
+      "title": "OpenCode Go API Key（可选覆盖）",
+      "description": "默认自动读取 ZCode 里 OpenCode Go provider 的明文 Key；仅在自动发现失败时填写。",
+      "type": "string",
+      "sensitive": true,
+      "required": false
+    },
+    "dataRoot": {
+      "title": "ZCode 数据目录（可选）",
+      "description": "存放 .zcode/v2/provider_config.json 的数据根目录；留空则自动探测。",
+      "type": "directory",
+      "required": false
+    },
+    "compactQuotaChip": {
+      "title": "额度胶囊用紧凑写法",
+      "description": "界面字号调大到 15px 后，底栏的额度胶囊（如「🟢5h 62% 🟢周 91%」）放不进宿主的文字区、会被截断；打开后按 13px 文字的宽度选写法（如「🟢5h 62% 🟢周91%」）。默认界面字号下不需要。",
+      "type": "boolean",
+      "default": false,
+      "required": false
+    }
+  }
+}

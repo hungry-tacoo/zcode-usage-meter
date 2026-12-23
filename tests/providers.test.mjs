@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import deepseek from "../plugins/zcode-usage-hub/scripts/providers/deepseek.mjs";
-import glmPlan from "../plugins/zcode-usage-hub/scripts/providers/glm-plan.mjs";
-import opencodeGo from "../plugins/zcode-usage-hub/scripts/providers/opencode-go.mjs";
+import deepseek from "../plugins/zcode-usage-meter/scripts/providers/deepseek.mjs";
+import glmPlan from "../plugins/zcode-usage-meter/scripts/providers/glm-plan.mjs";
+import opencodeGo from "../plugins/zcode-usage-meter/scripts/providers/opencode-go.mjs";
 
 const at = { fetchedAt: 1 };
 const balance = (currency, total, granted = "0.00", toppedUp = total) => ({ currency, total_balance: total, granted_balance: granted, topped_up_balance: toppedUp });
@@ -134,4 +134,123 @@ test("missing numeric fields are never turned into zero", () => {
 test("GLM plan uses the international endpoint for z.ai accounts", () => {
   assert.equal(glmPlan.url({ providerId: "account:zai-cn-plan", baseUrl: null }), "https://api.z.ai/api/monitor/usage/quota/limit");
   assert.equal(glmPlan.url({ providerId: "account:bigmodel-individual-coding-plan", baseUrl: null }), "https://open.bigmodel.cn/api/monitor/usage/quota/limit");
+});
+
+// ── 个人版 → 团队版回退 ──
+// 团队版的 key 走个人版路径时的响应，以及 getCustomerInfo 里的团队项目（projectType=2）。
+const noPlan = { code: 500, msg: "当前用户不存在coding plan" };
+const customerInfo = { code: 200, data: { organizations: [
+  { organizationId: "org-personal", projects: [{ projectId: "proj_personal", projectType: 1 }] },
+  { organizationId: "org-team", projects: [{ projectId: "proj_other", projectType: 1 }, { projectId: "proj_team", projectType: "2" }] },
+] } };
+const teamLimits = { code: 200, data: { level: "max", limits: [
+  { type: "CREDIT_LIMIT", unit: 3, number: 5, usage: 35000, currentValue: 35000, remaining: 0, percentage: 100 },
+  { type: "CREDIT_LIMIT", unit: 6, number: 1, usage: 155000, currentValue: 150350, remaining: 4650, percentage: 97 },
+] } };
+
+// fetch 桩：按「路径 + 是否带团队请求头」回应，并记下每次请求。
+function teamHarness({ personal = glmFlat, customer = customerInfo, team = teamLimits } = {}) {
+  const calls = [];
+  let clock = 1_700_000_000_000;
+  const fetch = async (url, init) => {
+    const { pathname, searchParams } = new URL(url);
+    const headers = init.headers;
+    calls.push({ url, headers });
+    const payload = pathname.endsWith("/getCustomerInfo") ? customer
+      : searchParams.has("type") ? (headers["bigmodel-organization"] && headers["bigmodel-project"] ? team : { code: 200, data: {} })
+      : personal;
+    return new Response(JSON.stringify(payload), { status: 200 });
+  };
+  const run = (key, hint = {}) => glmPlan.fetchJson({ fetch, key, hint, timeoutMs: 500, now: () => clock });
+  return { calls, run, advance: (ms) => { clock += ms; } };
+}
+const freshKey = () => `team-key-${Math.random()}`; // 项目缓存按 key 记在模块里：每个用例用新的 key
+
+test("a personal plan key is answered by the first request alone", async () => {
+  const h = teamHarness();
+  const json = await h.run(freshKey());
+  assert.deepEqual(glmPlan.parse(json, at).windows.map((window) => window.percentUsed), [0, 92]);
+  assert.equal(h.calls.length, 1);
+  assert.equal(h.calls[0].url, "https://open.bigmodel.cn/api/monitor/usage/quota/limit");
+  assert.deepEqual(Object.keys(h.calls[0].headers), ["Authorization"]);
+});
+
+test("a team plan key falls back to the team project and sends both scope headers", async () => {
+  const h = teamHarness({ personal: noPlan });
+  const key = freshKey();
+  const json = await h.run(key);
+  const result = glmPlan.parse(json, at);
+  assert.deepEqual(result.windows.map((window) => [window.label.zh, window.percentUsed]), [["5小时", 100], ["本周", 97]]);
+  // 三次请求：个人版（回「不存在 coding plan」）→ 找团队项目 → 带组织 / 项目头查团队版
+  assert.deepEqual(h.calls.map((call) => [call.url, call.headers["bigmodel-organization"], call.headers["bigmodel-project"]]), [
+    ["https://open.bigmodel.cn/api/monitor/usage/quota/limit", undefined, undefined],
+    ["https://open.bigmodel.cn/api/biz/customer/getCustomerInfo", undefined, undefined],
+    ["https://open.bigmodel.cn/api/monitor/usage/quota/limit?type=2", "org-team", "proj_team"],
+  ]);
+  assert.ok(h.calls.every((call) => call.headers.Authorization === `Bearer ${key}`));
+});
+
+test("the team project is remembered for 30 minutes: one request per refresh, then looked up again", async () => {
+  const h = teamHarness({ personal: noPlan });
+  const key = freshKey();
+  await h.run(key);
+  assert.equal(h.calls.length, 3);
+  // 30 分钟内：直接带记下的项目头查团队版。团队版的 key 走个人版路径必然失败，这一次请求省掉
+  await h.run(key);
+  assert.deepEqual(h.calls.slice(3).map((call) => [call.url, call.headers["bigmodel-project"]]), [
+    ["https://open.bigmodel.cn/api/monitor/usage/quota/limit?type=2", "proj_team"],
+  ]);
+  // 过期后重新找项目
+  h.advance(30 * 60 * 1000 + 1);
+  await h.run(key);
+  assert.deepEqual(h.calls.slice(4).map((call) => call.url), [
+    "https://open.bigmodel.cn/api/monitor/usage/quota/limit",
+    "https://open.bigmodel.cn/api/biz/customer/getCustomerInfo",
+    "https://open.bigmodel.cn/api/monitor/usage/quota/limit?type=2",
+  ]);
+});
+
+test("a remembered project that stops answering is dropped and looked up again", async () => {
+  const key = freshKey();
+  const projects = [];
+  let generation = 0;
+  const fetch = async (url, init) => {
+    const { pathname, searchParams } = new URL(url);
+    projects.push(init.headers["bigmodel-project"]);
+    // 每一轮里「当前项目」换一个名字；只有当前项目名查得出 limits
+    const payload = pathname.endsWith("/getCustomerInfo") ? { code: 200, data: { organizations: [{ organizationId: "org-team", projects: [{ projectId: `proj-${generation}`, projectType: "2" }] }] } }
+      : searchParams.has("type") ? (init.headers["bigmodel-project"] === `proj-${generation}` ? teamLimits : { code: 200, data: {} })
+      : noPlan;
+    return new Response(JSON.stringify(payload), { status: 200 });
+  };
+  const run = () => { generation++; return glmPlan.fetchJson({ fetch, key, hint: {}, timeoutMs: 500, now: () => 1_700_000_000_000 }); };
+  // 第一轮：个人版（回「不存在 coding plan」）→ 找项目 → 用 proj-1 查到 limits
+  assert.equal(glmPlan.parse(await run(), at).windows.length, 2);
+  assert.deepEqual(projects, [undefined, undefined, "proj-1"]);
+  // 第二轮：先试记下的 proj-1，已查不出 limits（项目换了）→ 丢掉它 → 个人版 → 重新找 → 用 proj-2 查到
+  assert.equal(glmPlan.parse(await run(), at).windows.length, 2);
+  assert.deepEqual(projects.slice(3), ["proj-1", undefined, undefined, "proj-2"]);
+});
+
+test("without a team project the last response is returned for parse to reject", async () => {
+  const none = teamHarness({ personal: noPlan, customer: { code: 200, data: { organizations: [{ organizationId: "org-x", projects: [{ projectId: "proj_personal", projectType: 1 }] }] } } });
+  const json = await none.run(freshKey());
+  assert.deepEqual(json, noPlan);
+  assert.equal(glmPlan.parse(json, at), null);
+  // 团队项目存在但团队版也查不出 limits（空的 data:{}）：同样判为没有可用数据
+  const empty = teamHarness({ personal: noPlan, team: { code: 200, data: {} } });
+  assert.equal(glmPlan.parse(await empty.run(freshKey()), at), null);
+  // 只对「不存在 coding plan」这一种回应回退：其它错误码原样返回
+  const expired = teamHarness({ personal: { code: 401, msg: "令牌已过期" } });
+  assert.equal((await expired.run(freshKey())).code, 401);
+  assert.equal(expired.calls.length, 1);
+  // 国际站账号的回退也在 api.z.ai 上
+  const intl = teamHarness({ personal: noPlan });
+  await intl.run(freshKey(), { providerId: "account:zai-cn-plan" });
+  assert.ok(intl.calls.every((call) => call.url.startsWith("https://api.z.ai/")));
+});
+
+test("HTTP errors inside the fallback surface as http-<status> for quota.mjs to classify", async () => {
+  const fetch = async (url) => new Response("nope", { status: 502 });
+  await assert.rejects(glmPlan.fetchJson({ fetch, key: freshKey(), hint: {}, timeoutMs: 500, now: () => 0 }), /http-502/);
 });

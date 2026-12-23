@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import {
   loadProviderRules, candidateProviderConfigPaths, findProviderConfig, classifyProvider,
-} from "../plugins/zcode-usage-hub/scripts/credentials.mjs";
+} from "../plugins/zcode-usage-meter/scripts/credentials.mjs";
 
 const PLAIN_KEY = "sk-plain-1234567890abcdef";
 const ENCRYPTED_KEY = "enc:v2:AAAA-BBBB";

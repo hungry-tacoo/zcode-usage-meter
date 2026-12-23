@@ -6,7 +6,7 @@ const read = (path) => JSON.parse(readFileSync(new URL(`../${path}`, import.meta
 
 test("the marketplace lists all three plugins with versions matching their manifests", () => {
   const market = read("marketplace.json");
-  assert.deepEqual(market.plugins.map((plugin) => plugin.name), ["zcode-usage-hub", "zcode-usage-tokens", "zcode-usage-subagents"]);
+  assert.deepEqual(market.plugins.map((plugin) => plugin.name), ["zcode-usage-meter", "zcode-usage-tokens", "zcode-usage-subagents"]);
   for (const plugin of market.plugins) {
     const manifest = read(`${plugin.source}/.zcode-plugin/plugin.json`);
     assert.equal(plugin.version, manifest.version, plugin.name);
@@ -16,10 +16,10 @@ test("the marketplace lists all three plugins with versions matching their manif
     assert.match(plugin.displayName_i18n?.["zh-CN"] ?? "", /\p{Script=Han}/u, plugin.name);
   }
   // 仓库根 package.json 跟随主插件版本，发布时别漏
-  assert.equal(read("package.json").version, read("plugins/zcode-usage-hub/.zcode-plugin/plugin.json").version);
+  assert.equal(read("package.json").version, read("plugins/zcode-usage-meter/.zcode-plugin/plugin.json").version);
 });
 
-const PLUGINS = ["zcode-usage-hub", "zcode-usage-tokens", "zcode-usage-subagents"];
+const PLUGINS = ["zcode-usage-meter", "zcode-usage-tokens", "zcode-usage-subagents"];
 const manifestOf = (name) => read(`plugins/${name}/.zcode-plugin/plugin.json`);
 
 test("the three plugins each contribute exactly one composer chip, session first", () => {

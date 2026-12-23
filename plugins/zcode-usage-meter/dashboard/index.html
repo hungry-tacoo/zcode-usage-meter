@@ -15,7 +15,7 @@
   })();
 </script>
 <style>
-  /* ── 配色（本机补丁 2026-12-23）：柔和底色 + 阴影代替硬边框，数据按类型分色 ── */
+  /* ── 配色：柔和底色 + 阴影代替硬边框，数据按类型分色 ── */
   :root { color-scheme: dark; --bg: #0e1117; --panel: #171b24; --line: rgba(255,255,255,.08); --shadow: 0 1px 2px rgba(0,0,0,.3);
     --text: #e6e9ef; --muted: #8b93a5; --accent: #5b9cff; --ok: #3ecf8e; --warn: #f5a524; --bad: #ff5c5c;
     --c-speed: #60a5fa; --c-latency: #a78bfa; --c-cache: #34d399; --c-track: rgba(255,255,255,.09); }
@@ -35,7 +35,7 @@
   button, input { font: inherit; color: inherit; }
   button { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 5px 12px; cursor: pointer; box-shadow: var(--shadow); }
   input { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; width: 100%; }
-  /* ── 紧凑数据条（本机补丁）：原来四张大卡片竖着堆，压成一行小块 ── */
+  /* ── 数据带：轮数 / 速率 / 首字延迟压成一行小块 ── */
   .kpis { display: flex; flex-wrap: wrap; align-items: center; gap: 0; margin-bottom: 10px; min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 6px 4px; box-shadow: var(--shadow); }
   .kpi, .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; box-shadow: var(--shadow); min-width: 0; }
   /* KPI 数据带：无框小块，项与项之间用细线分隔；窄屏自动换行，换行后去掉上一行末尾的竖线 */
@@ -50,12 +50,11 @@
   .kpi[data-tone="cache"] .value { color: var(--c-cache); }
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap: 10px; min-width: 0; }
   h2 { font-size: 12px; margin: 0 0 8px; color: var(--muted); font-weight: 600; letter-spacing: .04em; }
-  /* ── 本轮 / 会话累计（本机补丁 2026-12-23 v3）：并排小数据块 + 带色标签条，取代「标签在左、数值顶到右」的长表 ── */
+  /* ── 本轮 / 会话累计：并排小数据块 + 带色 token 条 + 命中率进度条，取代「标签在左、数值顶到右」的长表 ── */
   .trio { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(104px, 100%), 1fr)); gap: 6px; }
   .trio .cell { background: var(--bg); border-radius: 8px; padding: 7px 9px; min-width: 0; }
   .trio .cell .k { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .trio .cell .v { font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; margin-top: 1px; }
-  .trio .cell.wide { grid-column: span 1; }
   .trio .cell .v small { font-size: 11px; font-weight: 400; color: var(--muted); margin-left: 2px; }
   .trio .cell .v .state { font-size: 11px; font-weight: 500; color: var(--accent); margin-left: 4px; }
   .toks { display: grid; gap: 5px; margin-top: 8px; }
@@ -71,27 +70,12 @@
   .hit .k b { color: var(--c-cache); font-variant-numeric: tabular-nums; font-weight: 600; }
   .hit .bar { height: 5px; border-radius: 3px; background: var(--c-track); overflow: hidden; margin-top: 4px; }
   .hit .bar i { display: block; height: 100%; border-radius: 3px; background: var(--c-cache); }
-  /* token 伴生面板仍然用 dl 列表 */
-  dl { display: grid; grid-template-columns: auto 1fr; gap: 5px 12px; margin: 0; }
-  dt { color: var(--muted); white-space: nowrap; }
-  dd { margin: 0; font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
-  dd .u { color: var(--muted); font-size: 11px; margin-left: 2px; }
   /* 近期走势：细柱序列，比字符方块柔和；高度按数值分 8 档 */
   .spark { display: flex; align-items: flex-end; gap: 2px; height: 26px; margin-top: 8px; }
   .spark i { display: block; flex: 1; min-width: 3px; max-width: 9px; border-radius: 2px; background: var(--accent); opacity: .55; }
   .spark.wide { margin-top: 10px; }
-  dd.dim { color: var(--muted); }
-  .source { padding: 8px 0; border-top: 1px solid var(--line); }
-  .source:first-of-type { border-top: 0; padding-top: 0; }
-  .source .head { display: flex; justify-content: space-between; gap: 10px; }
   .stale { color: var(--warn); font-size: 12px; }
-  .window { margin-top: 6px; }
-  .window .bar { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; margin: 3px 0 2px; }
-  .window .bar i { display: block; height: 100%; background: var(--accent); }
-  .window .bar i.tight { background: var(--warn); }
-  .window .bar i.empty { background: var(--bad); }
-  .window .meta { display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; }
-  /* ── 额度仪表（本机补丁 2026-12-23）：环形进度，环画的是「已用」，余量越少环越满 ── */
+  /* ── 额度仪表：环形进度，环画的是「已用」，余量越少环越满 ── */
   #quotaTop { margin-bottom: 10px; min-width: 0; }
   /* 席位卡片：容器够宽就并排，不够就上下排；卡片本身允许收缩（min-width:0），否则会撑开整个面板 */
   #quotaTop .plans { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 10px; min-width: 0; }
@@ -103,14 +87,11 @@
   /* 深色主题下蓝色文字在深底上偏暗，标签和数值里的蓝色换成更亮的浅蓝 */
   html:not([data-theme="light"]) { --accent: #7cb0ff; --c-speed: #7cb0ff; --c-latency: #b9a3ff; --c-cache: #4ade80; }
   .plan .head .headRight { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
-  .plan .head .hide { border: 0; padding: 1px 6px; border-radius: 6px; font-size: 11px; color: var(--muted); background: transparent; box-shadow: none; cursor: pointer; opacity: .45; transition: opacity .12s; }
+  /* 隐藏按钮：平时淡显，卡片悬停或键盘聚焦时才亮 */
+  .plan .head .hide { border: 0; padding: 1px 6px; border-radius: 6px; font-size: 11px; color: var(--muted); background: transparent; box-shadow: none; cursor: pointer; opacity: .6; transition: opacity .12s; }
   .plan:hover .head .hide, .plan .head .hide:focus-visible { opacity: 1; }
-  .plan .head .hide:hover { color: var(--bad); background: color-mix(in srgb, var(--bad) 10%, transparent); }
-  /* 隐藏后的来源：底部一小行，点名字逐个恢复，或全部恢复 */
-  .hiddenbar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 8px; font-size: 12px; color: var(--muted); }
-  .hiddenbar .restore { border: 1px solid var(--line); background: transparent; color: var(--muted); border-radius: 999px; padding: 1px 9px; font-size: 11px; cursor: pointer; box-shadow: none; }
-  .hiddenbar .restore:hover { color: var(--text); border-color: var(--accent); }
-  .hiddenbar .restoreAll { border: 0; background: transparent; color: var(--accent); padding: 1px 4px; font-size: 11px; cursor: pointer; box-shadow: none; }
+  .plan .head .hide:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .plan .head .hide:hover { color: var(--text); }
   .plan .gauges { display: flex; gap: 10px; justify-content: space-around; min-width: 0; }
   .gauge { display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 0; flex: 1 1 0; }
   .gauge .ring { position: relative; width: 84px; height: 84px; }
@@ -132,9 +113,8 @@
   .plan .money { display: flex; align-items: baseline; gap: 10px; padding: 10px 0 12px; flex-wrap: wrap; }
   .plan .money b { font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--c-cache); letter-spacing: -.01em; }
   .plan .money span { font-size: 12px; color: var(--muted); }
-  .plan .head .hide { font-size: 11px; padding: 1px 6px; border: 0; background: transparent; box-shadow: none; color: var(--muted); cursor: pointer; opacity: .6; }
-  .plan .head .hide:hover { opacity: 1; color: var(--text); }
-  .plan .head .hide:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; opacity: 1; }
+  /* 隐藏后的来源：额度来源底部一小行，点名字逐个恢复，或全部恢复。规则里写了 display，hidden 属性要单独指定才生效 */
+  #quotaTop .hiddenbar[hidden] { display: none; }
   #quotaTop .hiddenbar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--line); font-size: 12px; color: var(--muted); }
   #quotaTop .hiddenbar .restore { font-size: 11px; padding: 1px 9px; border-radius: 999px; border: 1px solid var(--line); color: var(--accent); background: transparent; box-shadow: none; cursor: pointer; }
   #quotaTop .hiddenbar .restore:hover { border-color: var(--accent); }
@@ -154,13 +134,13 @@
   form label { display: grid; gap: 3px; font-size: 12px; color: var(--muted); }
   .row { display: flex; gap: 8px; align-items: center; }
   .note { color: var(--muted); font-size: 12px; }
-  /* Token 模式（伴生插件的面板）：只留 token 相关的 KPI 与数据行。这条规则的优先级高于 .kpis，
-     所以必须写回 grid，否则四个 KPI 会竖着堆成一列 */
+  /* Token 模式（伴生插件 zcode-usage-tokens 的面板）：只留 token 相关的 KPI 与数据行，其余带 data-full 的内容不显示 */
   [data-tokens] { display: none; }
-  /* Token 模式（伴生插件的面板）：四张 token KPI 排成网格（.kpis 改成数据带后要补回列定义） */
-  body.tokens-only [data-tokens] { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(112px, 100%), 1fr)); gap: 8px; }
-  body.tokens-only [data-tokens] .kpi { border-left: 0; flex-direction: column; align-items: flex-start; gap: 2px; padding: 6px 10px; }
   body.tokens-only [data-full] { display: none; }
+  /* Token 模式把 .kpis 重新显示出来：这条规则优先级高于 .kpis 的数据带写法，必须写回 grid，
+     否则四个 KPI 会竖着堆成一列；常规面板宽度下四张一行 */
+  body.tokens-only [data-tokens] { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(64px, 100%), 1fr)); gap: 8px; }
+  body.tokens-only [data-tokens] .kpi { border-left: 0; flex-direction: column; align-items: flex-start; gap: 2px; padding: 6px 10px; }
 </style>
 </head>
 <body>
@@ -168,7 +148,7 @@
   <h1 id="title" data-i18n="title">用量与额度</h1>
   <span id="session" class="muted">—</span>
   <span id="status" class="chip">…</span>
-  <button id="theme" type="button" title="theme">◐</button>
+  <button id="theme" type="button" title="切换明暗主题">◐</button>
 </header>
 
 <section id="quotaTop" class="panel" data-full>
@@ -208,12 +188,12 @@
   <div class="panel" data-full>
     <details id="manualSettings">
       <summary><span data-i18n="settings">手动配置</span><small data-i18n="settingsHint">已自动读取 ZCode 里的 Key</small></summary>
-      <p class="note" data-i18n="manualNote">插件已自动读取 ZCode 里配置的 Key，无需手动填写。只有下面几种情况才需要填：自动读取失败（卡片显示「未配置 Key」，常见于用 OAuth 账号登录、凭据被加密时）、想用另一把 Key 覆盖当前配置、要查的来源没配在 ZCode 里、或 ZCode 数据目录不在默认位置。注意：GLM 只填一把会只显示那一个席位。</p>
+      <p class="note" data-i18n="manualNote">插件已自动读取 ZCode 里配置的 Key，无需手动填写。只有下面几种情况才需要填：自动读取失败（卡片显示「未配置 Key」，常见于用 OAuth 账号登录、凭据被加密时）、想用另一把 Key 覆盖当前配置、要查的来源没配在 ZCode 里、或 ZCode 数据目录不在默认位置。这里填的 Key 作为一个席位与自动读取的并列显示。</p>
       <form id="settings" autocomplete="off">
-        <label>GLM Coding Plan API Key<input type="password" name="bigmodelApiKey" placeholder="open.bigmodel.cn / api.z.ai" /></label>
-        <label>DeepSeek API Key（可选覆盖）<input type="password" name="deepseekApiKey" /></label>
-        <label>OpenCode Go API Key（可选覆盖）<input type="password" name="opencodeGoApiKey" /></label>
-        <label>ZCode 数据目录（可选）<input type="text" name="dataRoot" placeholder="留空自动探测" /></label>
+        <label><span data-i18n="keyGlm">GLM Coding Plan API Key</span><input type="password" name="bigmodelApiKey" placeholder="open.bigmodel.cn / api.z.ai" /></label>
+        <label><span data-i18n="keyDeepseek">DeepSeek API Key（可选覆盖）</span><input type="password" name="deepseekApiKey" /></label>
+        <label><span data-i18n="keyOpencode">OpenCode Go API Key（可选覆盖）</span><input type="password" name="opencodeGoApiKey" /></label>
+        <label><span data-i18n="dataRoot">ZCode 数据目录（可选）</span><input type="text" name="dataRoot" data-i18n-placeholder="dataRootPlaceholder" placeholder="留空自动探测" /></label>
         <div class="row"><button type="submit" data-i18n="save">保存</button><span id="saveState" class="note"></span></div>
         <div class="note" data-i18n="settingsNote">密钥留空保存则保持不变；数据目录留空保存则恢复自动探测。密钥只保存在 ZCode 插件设置里，面板不会回显。</div>
       </form>
@@ -226,36 +206,44 @@
   "use strict";
   var copy = {
     zh: {
-      title: "用量与额度", titleTokens: "Token 用量", turns: "对话轮数", rate: "生成速率", ttft: "首字延迟", quota: "剩余额度", turn: "本轮", session: "会话累计",
+      title: "用量与额度", titleTokens: "Token 用量", themeToggle: "切换明暗主题", turns: "对话轮数", rate: "生成速率", ttft: "首字延迟", turn: "本轮", session: "会话累计",
       sources: "额度来源", settings: "手动配置", settingsHint: "已自动读取 ZCode 里的 Key",
-      manualNote: "插件已自动读取 ZCode 里配置的 Key，无需手动填写。只有下面几种情况才需要填：自动读取失败（卡片显示「未配置 Key」，常见于用 OAuth 账号登录、凭据被加密时）、想用另一把 Key 覆盖当前配置、要查的来源没配在 ZCode 里、或 ZCode 数据目录不在默认位置。注意：GLM 只填一把会只显示那一个席位。",
+      manualNote: "插件已自动读取 ZCode 里配置的 Key，无需手动填写。只有下面几种情况才需要填：自动读取失败（卡片显示「未配置 Key」，常见于用 OAuth 账号登录、凭据被加密时）、想用另一把 Key 覆盖当前配置、要查的来源没配在 ZCode 里、或 ZCode 数据目录不在默认位置。这里填的 Key 作为一个席位与自动读取的并列显示。",
+      keyGlm: "GLM Coding Plan API Key", keyDeepseek: "DeepSeek API Key（可选覆盖）", keyOpencode: "OpenCode Go API Key（可选覆盖）",
+      dataRoot: "ZCode 数据目录（可选）", dataRootPlaceholder: "留空自动探测",
       save: "保存", settingsNote: "密钥留空保存则保持不变；数据目录留空保存则恢复自动探测。密钥只保存在 ZCode 插件设置里，面板不会回显。",
       connecting: "连接中…", live: "实时", offline: "未连接：请在 ZCode 面板中打开", noHost: "当前环境没有 ZCode 面板接口",
-      saved: "已保存", saveFailed: "保存失败", running: "进行中", finished: "已结束", pending: "进行中/排队",
+      needsRestart: "插件已更新：请完全退出并重启 ZCode 后再试", errorPrefix: "出错了：",
+      saved: "已保存", saveFailed: "保存失败", finishedShort: "已结束", pendingShort: "进行中",
       segments: "本轮步数", peak: "峰值", avg: "均速", elapsed: "本轮耗时", output: "输出", reasoning: "思考", cacheHit: "缓存命中", cacheHitRate: "命中率",
-      requests: "步数", input: "输入", total: "合计（输入+输出）", totalWithSubagents: "合计（输入+输出，含子代理）", subagents: "子代理", trend: "近期走势", noTurn: "本轮尚无已完成的请求", noData: "暂无数据",
-      noKey: "未配置 Key：在右侧填写后保存", failed: "查询失败", cached: "缓存值", resetsIn: "重置", resetsSoon: "即将重置",
-      left: "剩余", noSource: "当前 provider 没有对应的额度接口", noQuota: "没有可用的额度来源，请在配置里填写 API Key",
-      current: "当前", finishedShort: "已结束", pendingShort: "进行中", stepsUnit: "步", tok: "tok",
+      requests: "步数", input: "输入", total: "合计（输入+输出）", totalWithSubagents: "合计（输入+输出，含子代理）", subagents: "子代理", countUnit: " 个", none: "无",
+      noTurn: "本轮尚无已完成的请求", noData: "暂无数据",
+      noKey: "未配置 Key：在下方「手动配置」里填写后保存", failed: "查询失败", cached: "缓存值", resetsIn: "重置", resetsSoon: "即将重置",
+      left: "剩余", noSource: "当前 provider 没有对应的额度接口", noQuota: "没有可用的额度来源：请在下方「手动配置」里填写 API Key，或确认对应 provider 已配置明文 Key",
+      current: "当前", stepsUnit: "步", tok: "tok",
       hideCard: "隐藏", hideTip: "隐藏这张卡片（可在额度来源底部恢复）",
-      hiddenLabel: "已隐藏", restore: "恢复", restoreAll: "全部恢复",
+      hiddenLabel: "已隐藏：", restore: "恢复", restoreAll: "全部恢复",
       allHidden: "所有额度来源都已隐藏，可在下方恢复。",
       noSession: "未识别到会话"
     },
     en: {
-      title: "Usage & Quota", titleTokens: "Token usage", turns: "Turns", rate: "Rate", ttft: "TTFT", quota: "Quota", turn: "This turn", session: "Session total",
+      title: "Usage & Quota", titleTokens: "Token usage", themeToggle: "Switch light or dark theme", turns: "Turns", rate: "Rate", ttft: "TTFT", turn: "This turn", session: "Session total",
       sources: "Quota sources", settings: "Manual settings", settingsHint: "Keys are read from ZCode automatically",
-      manualNote: "Keys configured in ZCode are read automatically, so nothing needs to be filled in here. Fill it only when: the automatic read fails (a card says \"Key not set\", usually an OAuth account whose credential is encrypted), you want a different key to override the one configured, a source you want is not configured in ZCode, or ZCode's data directory is not in the default place. Note: entering only one GLM key shows only that seat.",
+      manualNote: "Keys configured in ZCode are read automatically, so nothing needs to be filled in here. Fill it only when: the automatic read fails (a card says \"Key not set\", usually an OAuth account whose credential is encrypted), you want a different key to override the one configured, a source you want is not configured in ZCode, or ZCode's data directory is not in the default place. A key entered here shows up as one more seat next to the ones read from ZCode.",
+      keyGlm: "GLM Coding Plan API Key", keyDeepseek: "DeepSeek API Key (optional override)", keyOpencode: "OpenCode Go API Key (optional override)",
+      dataRoot: "ZCode data directory (optional)", dataRootPlaceholder: "Leave blank to auto-detect",
       save: "Save", settingsNote: "Saving an empty key field leaves it unchanged; an empty data directory restores auto-detection. Keys live only in the ZCode plugin settings and are never shown here.",
       connecting: "Connecting…", live: "live", offline: "Disconnected: open this view inside ZCode", noHost: "ZCode host API is not available here",
-      saved: "Saved", saveFailed: "Save failed", running: "running", finished: "finished", pending: "in progress / queued",
+      needsRestart: "The plugin was updated: fully quit and restart ZCode, then try again", errorPrefix: "Something went wrong — ",
+      saved: "Saved", saveFailed: "Save failed", finishedShort: "finished", pendingShort: "active",
       segments: "Steps this turn", peak: "Peak", avg: "Avg", elapsed: "Turn time", output: "Output", reasoning: "Reasoning", cacheHit: "Cache hit", cacheHitRate: "Hit rate",
-      requests: "Steps", input: "Input", total: "Total (in + out)", totalWithSubagents: "Total (in + out, incl. subagents)", subagents: "Subagents", trend: "Recent rate", noTurn: "No completed request yet this turn", noData: "No data",
-      noKey: "Key not set: enter it under Settings", failed: "Lookup failed", cached: "cached", resetsIn: "resets in", resetsSoon: "resets soon",
-      left: "left", noSource: "No quota source for the current provider", noQuota: "No quota source available. Add an API key under Settings.",
-      current: "current", finishedShort: "finished", pendingShort: "active", stepsUnit: "steps", tok: "tok",
+      requests: "Steps", input: "Input", total: "Total (in + out)", totalWithSubagents: "Total (in + out, incl. subagents)", subagents: "Subagents", countUnit: "", none: "none",
+      noTurn: "No completed request yet this turn", noData: "No data",
+      noKey: "Key not set: enter it under Manual settings below and save", failed: "Lookup failed", cached: "cached", resetsIn: "resets in", resetsSoon: "resets soon",
+      left: "left", noSource: "No quota source for the current provider", noQuota: "No quota source available: add an API key under Manual settings below, or make sure the provider has a plain-text key",
+      current: "current", stepsUnit: "steps", tok: "tok",
       hideCard: "Hide", hideTip: "Hide this card (restore it at the bottom of the quota section)",
-      hiddenLabel: "Hidden", restore: "Restore", restoreAll: "Restore all",
+      hiddenLabel: "Hidden:", restore: "Restore", restoreAll: "Restore all",
       allHidden: "All quota sources are hidden. Restore them below.",
       noSession: "No session detected"
     }
@@ -267,7 +255,6 @@
   var $ = function (id) { return document.getElementById(id); };
   var DASH = "—";
   var compactNumbers = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
-  var BARS = "▁▂▃▄▅▆▇█";
 
   function compact(value) { return Number.isFinite(value) ? compactNumbers.format(value).replace("K", "k") : DASH; }
   function rate(value) { return !Number.isFinite(value) ? DASH : value < 1000 ? value.toFixed(1) : compact(value); }
@@ -285,15 +272,6 @@
     var text = (Math.min(ratio, 1) * 100).toFixed(1);
     return text.endsWith(".0") ? text.slice(0, -2) : text;
   }
-  function bars(values) {
-    var numbers = (values || []).filter(Number.isFinite);
-    var min = Math.min.apply(null, numbers), max = Math.max.apply(null, numbers);
-    return (values || []).map(function (value) {
-      if (!Number.isFinite(value)) return DASH;
-      var level = max === min ? BARS.length - 1 : Math.round(((value - min) / (max - min)) * (BARS.length - 1));
-      return BARS[level];
-    }).join("");
-  }
   function until(resetAt) {
     var diff = resetAt - Date.now();
     if (diff <= 60000) return t.resetsSoon;
@@ -302,18 +280,9 @@
       var minutes = Math.round(diff / 60000);
       return t.resetsIn + " " + Math.floor(minutes / 60) + "h" + (minutes % 60 ? " " + (minutes % 60) + "m" : "");
     }
+    // 整天数时不带「0h」：重置 7d 而不是 7d 0h
     var hours = Math.round(diff / 3600000);
-    return t.resetsIn + " " + Math.floor(hours / 24) + "d " + (hours % 24) + "h";
-  }
-  function rows(target, pairs) {
-    // 第三个元素为 true 的行只在完整模式显示；值可以是字符串，或「文本 + 单位 span」组成的数组；第四个元素为 true 时整行淡化
-    target.replaceChildren.apply(target, pairs.filter(function (pair) { return !tokensOnly || !pair[2]; }).map(function (pair) {
-      var dt = document.createElement("dt"); dt.textContent = pair[0]; if (pair[3]) dt.className = "dim";
-      var dd = document.createElement("dd"); if (pair[3]) dd.className = "dim";
-      if (Array.isArray(pair[1])) pair[1].forEach(function (part) { dd.appendChild(typeof part === "string" ? document.createTextNode(part) : part); });
-      else dd.textContent = pair[1];
-      return [dt, dd];
-    }).reduce(function (all, pair) { return all.concat(pair); }, []));
+    return t.resetsIn + " " + Math.floor(hours / 24) + "d" + (hours % 24 ? " " + (hours % 24) + "h" : "");
   }
   // 页签与页面大标题一起换：Token 模式是伴生插件的 Token 面板，不能写「用量与额度」
   function applyTitle() {
@@ -323,21 +292,59 @@
   function applyLanguage() {
     t = copy[language];
     document.documentElement.lang = language === "zh" ? "zh-CN" : "en";
+    // 文案节点（data-i18n）整体替换文字；输入框的占位提示（data-i18n-placeholder）单独设，不动输入框里的值
     var nodes = document.querySelectorAll("[data-i18n]");
     for (var i = 0; i < nodes.length; i++) nodes[i].textContent = t[nodes[i].dataset.i18n];
+    var inputs = document.querySelectorAll("[data-i18n-placeholder]");
+    for (var j = 0; j < inputs.length; j++) inputs[j].placeholder = t[inputs[j].dataset.i18nPlaceholder];
+    $("theme").title = t.themeToggle;
     applyTitle();
   }
 
+  // 调视图工具。抛出的 Error 只用下面几种 message，failureText / reasonOf 据此给提示：
+  //   no-host       当前环境没有 ZCode 面板接口（页面不是在 ZCode 里打开的）
+  //   unknown-tool  宿主不认这个工具
+  //   tool-error    工具没给出结果（扩展端没应答）；带原因时写成 tool-error: <原因>
   async function callTool(name, input) {
     var host = window.zcode;
     if (!host || !host.callTool) throw new Error("no-host");
     if (host.ready) await host.ready();
-    var result = await host.callTool(name, input || {});
-    if (result.isError || !result.structuredContent) throw new Error("tool-error");
+    var result;
+    try {
+      result = await host.callTool(name, input || {});
+    } catch (error) {
+      // 面板页面每次打开都从磁盘读最新版，扩展模块却要重启 ZCode 才会重新加载：插件文件更新后没重启时，
+      // 新页面调用的工具在旧模块里不存在，宿主就回 unknown view tool。
+      var message = String(error && error.message ? error.message : error);
+      throw new Error(/unknown view tool/i.test(message) ? "unknown-tool" : message);
+    }
+    if (result.isError || !result.structuredContent) {
+      // 工具自己抛的错：宿主把原因放在 content[0].text 里
+      var part = result.isError && Array.isArray(result.content) ? result.content[0] : null;
+      throw new Error(part && part.text ? "tool-error: " + part.text : "tool-error");
+    }
     return result.structuredContent;
+  }
+  // 工具调用失败时状态条上的提示。
+  function failureText(error) {
+    var message = String(error && error.message ? error.message : error);
+    if (message === "no-host") return t.noHost;
+    if (message === "unknown-tool") return t.needsRestart;
+    if (message === "tool-error") return t.offline;
+    var reason = reasonOf(error);
+    return reason ? t.errorPrefix + reason : t.offline;
+  }
+  // 失败原因（去掉内部标记）；说不出原因时为空串。
+  function reasonOf(error) {
+    var message = String(error && error.message ? error.message : error);
+    if (/^tool-error: /.test(message)) return message.slice("tool-error: ".length);
+    return message === "no-host" || message === "tool-error" || message === "unknown-tool" ? "" : message;
   }
 
   function setStatus(kind, text) { $("status").className = "chip " + kind; $("status").textContent = text; }
+
+  // 面板每 2 秒读一次数据。数据和上一次一样时不重建 DOM：否则鼠标正要点「隐藏」时按钮被换掉，点击会落空。
+  var lastSnapshotKey = null, lastQuotaKey = null;
 
   function renderSnapshot(data) {
     var snapshot = data.snapshot, live = data.live || {};
@@ -349,6 +356,9 @@
     if (data.locale && data.locale !== language) { language = data.locale; applyLanguage(); }
     $("session").textContent = data.sessionId ? data.sessionId.slice(0, 20) + "…" : t.noSession;
     $("session").title = data.sessionId || "";
+    var snapshotKey = JSON.stringify([language, data.includeSubagents, live, snapshot]);
+    if (snapshotKey === lastSnapshotKey) return;
+    lastSnapshotKey = snapshotKey;
     var turns = snapshot ? snapshot.turns : null;
     // 数据带里只放核心数字；「进行中 / 实时」这类状态在下面的「本轮」块里已经有了
     $("k-turns").replaceChildren(document.createTextNode(turns ? String(turns.total) : DASH));
@@ -361,10 +371,11 @@
     $("k-cache").textContent = snapshot && snapshot.session ? compact(snapshot.session.cacheReadTokens) : DASH;
     $("k-hit").textContent = snapshot && snapshot.session ? percent(snapshot.session.cacheHitRate) + "%" : DASH;
 
-    var turn = snapshot && snapshot.turn;
-    // ── 本轮 / 会话累计（v3）：三张并排小数据块 + 带色 token 条 + 命中率进度条 ──
-    function cell(key, value, unitText, stateText) {
+    // ── 本轮 / 会话累计：三张并排小数据块 + 带色 token 条 + 命中率进度条 ──
+    // fullOnly=true 的小数据块带 data-full：Token 面板（伴生插件）只留 token 相关内容，其余靠 CSS 隐藏
+    function cell(key, value, unitText, stateText, fullOnly) {
       var c = document.createElement("div"); c.className = "cell";
+      if (fullOnly) c.setAttribute("data-full", "");
       var k = document.createElement("div"); k.className = "k"; k.textContent = key;
       var v = document.createElement("div"); v.className = "v"; v.textContent = value;
       if (unitText) { var u = document.createElement("small"); u.textContent = unitText; v.appendChild(u); }
@@ -404,11 +415,11 @@
     var turn = snapshot && snapshot.turn;
     renderBlock("turn",
       turn ? [
-        cell(t.segments, String(turn.completedSegments), t.stepsUnit, turn.status === "running" ? t.pendingShort : t.finishedShort),
-        cell(t.peak + " / " + t.avg, rate(turn.peakTps) + " / " + rate(turn.avgTps), "tok/s"),
-        cell(t.elapsed, duration(turn.elapsedMs), "")
+        cell(t.segments, String(turn.completedSegments), t.stepsUnit, turn.status === "running" ? t.pendingShort : t.finishedShort, true),
+        cell(t.peak + " / " + t.avg, rate(turn.peakTps) + " / " + rate(turn.avgTps), "tok/s", "", true),
+        cell(t.elapsed, duration(turn.elapsedMs), "", "", true)
       ] : [
-        cell(t.segments, "0", t.stepsUnit, t.noTurn), cell(t.peak, DASH, ""), cell(t.elapsed, DASH, "")
+        cell(t.segments, "0", t.stepsUnit, t.noTurn, true), cell(t.peak, DASH, "", "", true), cell(t.elapsed, DASH, "", "", true)
       ],
       [
         tokRow("input", t.input, turn ? compact(turn.inputTokens) : DASH, !turn || !turn.inputTokens),
@@ -424,22 +435,24 @@
     renderBlock("totals",
       session ? [
         // 不重复：输出 / 输入 / 缓存命中已在下面的条里，这里放步数、合计和命中率
-        cell(t.requests, String(session.requests), language === "zh" ? "步" : "steps", ""),
+        cell(t.requests, String(session.requests), t.stepsUnit, "", true),
         // Token 面板的并入开关由伴生插件在工具侧合并数据并带上 includeSubagents；这里只负责把口径写在标签上
         cell(data.includeSubagents ? t.totalWithSubagents : t.total, compact(session.totalTokens), "tok")
-      ] : [cell(t.requests, t.noData, ""), cell(t.total, DASH, "")],
+      ] : [cell(t.requests, t.noData, "", "", true), cell(t.total, DASH, "")],
       session ? [
         tokRow("input", t.input, compact(session.inputTokens), !session.inputTokens),
         tokRow("output", t.output, compact(session.outputTokens), !session.outputTokens),
         tokRow("cache", t.cacheHit, compact(session.cacheReadTokens), !session.cacheReadTokens),
         tokRow("other", t.reasoning, compact(session.reasoningTokens), !session.reasoningTokens),
-        tokRow("other", t.subagents, hasSub ? subagents.sessions + (language === "zh" ? " 个" : "") + " · " + compact(subagents.totalTokens) + " tok" : (language === "zh" ? "无" : "none"), !hasSub, true)
+        // 子代理行：旧版库没有这份数据时显示 —；数据可用但确实没有子代理时显示「无」
+        tokRow("other", t.subagents, subagents == null ? DASH : hasSub ? subagents.sessions + t.countUnit + " · " + compact(subagents.totalTokens) + " tok" : t.none, !hasSub, true)
       ] : [],
       session ? session.cacheHitRate : null);
     spark($("trend"), snapshot ? snapshot.trend : null);
   }
 
-  // 走势：圆点柱，高度按数值分 8 档（比字符方块柔和，也不依赖等宽字体）
+  // 走势：细柱，高度按数值分 8 档（比字符方块柔和，也不依赖等宽字体）
+  var SPARK_LEVELS = 8;
   function spark(target, values) {
     target.replaceChildren();
     var numbers = (values || []).filter(Number.isFinite);
@@ -448,14 +461,12 @@
       var bar = document.createElement("i");
       if (!Number.isFinite(value)) { bar.style.height = "3px"; bar.style.opacity = ".25"; }
       else {
-        var level = max === min ? BARS.length - 1 : Math.round(((value - min) / (max - min)) * (BARS.length - 1));
+        var level = max === min ? SPARK_LEVELS - 1 : Math.round(((value - min) / (max - min)) * (SPARK_LEVELS - 1));
         bar.style.height = (4 + level * 3) + "px";
       }
       target.appendChild(bar);
     });
   }
-
-  function unit(text) { var small = document.createElement("small"); small.textContent = text; return small; }
 
   // 环形仪表：环画「已用」比例（余量越少环越满），中间是剩余百分比。周长 2πr，r=36。
   var RING_R = 36, RING_C = 2 * Math.PI * RING_R;
@@ -492,11 +503,15 @@
       await callTool("setHidden", { source: source, hidden: hidden });
       await tick();
     } catch (error) {
-      setStatus("bad", error.message === "no-host" ? t.noHost : t.offline);
+      setStatus("bad", failureText(error));
     }
   }
 
   function renderQuota(data) {
+    // 数据和上一次一样就不重建（见 renderSnapshot 上面的说明）；重置倒计时跟着数据刷新一起更新
+    var quotaKey = JSON.stringify([language, data]);
+    if (quotaKey === lastQuotaKey) return;
+    lastQuotaKey = quotaKey;
     var box = $("plans");
     var bar = $("hiddenBar");
     box.replaceChildren();
@@ -560,7 +575,7 @@
     // 隐藏了的来源：底部一行，逐个「恢复」或「全部恢复」
     if (hiddenList.length) {
       bar.hidden = false;
-      var label = document.createElement("span"); label.textContent = t.hiddenLabel + "："; bar.appendChild(label);
+      var label = document.createElement("span"); label.textContent = t.hiddenLabel; bar.appendChild(label);
       hiddenList.forEach(function (result) {
         var chip = document.createElement("button"); chip.type = "button"; chip.className = "restore";
         chip.textContent = (result.label || result.source) + " · " + t.restore; chip.title = t.restore;
@@ -570,7 +585,7 @@
       var all = document.createElement("button"); all.type = "button"; all.className = "restoreAll"; all.textContent = t.restoreAll;
       all.addEventListener("click", async function () {
         try { for (var i = 0; i < hiddenList.length; i++) await callTool("setHidden", { source: hiddenList[i].source, hidden: false }); await tick(); }
-        catch (error) { setStatus("bad", error.message === "no-host" ? t.noHost : t.offline); }
+        catch (error) { setStatus("bad", failureText(error)); }
       });
       bar.appendChild(all);
     }
@@ -583,7 +598,7 @@
       if (!tokensOnly) renderQuota(await callTool("quota"));
       setStatus("ok", t.live);
     } catch (error) {
-      setStatus("bad", error.message === "no-host" ? t.noHost : t.offline);
+      setStatus("bad", failureText(error));
     }
   }
 
@@ -602,7 +617,8 @@
       state.textContent = t.saved;
       await tick();
     } catch (error) {
-      state.textContent = t.saveFailed + (error.message === "tool-error" ? "" : " (" + error.message + ")");
+      var reason = reasonOf(error);
+      state.textContent = t.saveFailed + (reason ? " (" + reason + ")" : "");
     }
   });
 

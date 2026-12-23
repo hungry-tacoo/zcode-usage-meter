@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createUsageDb } from "./helpers.mjs";
-import { getSessionSnapshot, rateFor } from "../plugins/zcode-usage-hub/scripts/stats.mjs";
-import { prepare } from "../plugins/zcode-usage-hub/scripts/db.mjs";
+import { getSessionSnapshot, rateFor } from "../plugins/zcode-usage-meter/scripts/stats.mjs";
+import { prepare } from "../plugins/zcode-usage-meter/scripts/db.mjs";
 
 function fixture(t, options) {
   const fx = createUsageDb(options);

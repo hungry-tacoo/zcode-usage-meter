@@ -39,7 +39,7 @@ for (const [plugin, file] of [["zcode-usage-tokens", "scripts/format.mjs"], ["zc
     assert.equal(run(["--check"]).status, 0);
     for (const [name, files] of Object.entries(SHARED)) {
       for (const shared of files) {
-        assert.ok(readFileSync(join(root, "plugins", name, shared)).equals(readFileSync(join(root, "plugins", "zcode-usage-hub", shared))), `${name}/${shared}`);
+        assert.ok(readFileSync(join(root, "plugins", name, shared)).equals(readFileSync(join(root, "plugins", "zcode-usage-meter", shared))), `${name}/${shared}`);
       }
     }
   });

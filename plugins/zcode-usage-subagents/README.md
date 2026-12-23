@@ -1,8 +1,8 @@
 # zcode-usage-subagents（子代理用量）
 
-`zcode-usage-hub` 的第二个伴生插件：在 ZCode 桌面端输入框底栏显示 **子代理胶囊**「`子代理 4 · 27.6M tok`」——Agent 工具为当前会话派出的子会话个数与合计 token。悬停看步数与 token 明细，点击打开汇总面板。需 ZCode ≥ 3.18.2（扩展 API 1.4.0）。
+`zcode-usage-meter` 的第二个伴生插件：在 ZCode 桌面端输入框底栏显示 **子代理胶囊**「`子代理 4 · 27.6M tok`」——Agent 工具为当前会话派出的子会话个数与合计 token。悬停看步数与 token 明细，点击打开汇总面板。需 ZCode ≥ 3.18.2（扩展 API 1.4.0）。
 
-宿主规定每个插件在底栏只能放一个胶囊，所以子代理用量单独做成一个插件，与会话胶囊、Token 胶囊并排显示。
+宿主规定每个插件在底栏只能放一个胶囊，所以子代理用量单独做成一个插件，与额度胶囊、Token 胶囊并排显示。
 
 ## 功能
 
@@ -23,8 +23,8 @@
 
 ## 开发
 
-`scripts/` 是主插件 `zcode-usage-hub` 同名文件的生成副本（插件各自独立安装，不能跨插件引用）。改了主插件的这些文件后在仓库根目录运行 `npm run sync`；`tests/companion-sync.test.mjs` 会检查各副本是否一致。
+`scripts/` 是主插件 `zcode-usage-meter` 同名文件的生成副本（插件各自独立安装，不能跨插件引用）。改了主插件的这些文件后在仓库根目录运行 `npm run sync`；`tests/companion-sync.test.mjs` 会检查各副本是否一致。
 
 ## License
 
-MIT
+MIT，见仓库根目录的 [LICENSE](../../LICENSE)。

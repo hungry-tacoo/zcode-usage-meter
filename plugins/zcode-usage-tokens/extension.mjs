@@ -1,5 +1,5 @@
 // ZCode Token 用量：输入框底栏的 Token 胶囊（会话总 token · 缓存命中率）+ hover 卡片 + 精简面板。
-// 主插件 zcode-usage-hub 的伴生插件：只读本地 usage 库和自己的一个开关（会话总 token 是否并入子代理），不读 provider 配置、不联网、不落盘。
+// 主插件 zcode-usage-meter 的伴生插件：只读本地 usage 库和自己的一个开关（会话总 token 是否并入子代理），不读 provider 配置、不联网、不落盘。
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { defaultDbPath } from "./scripts/db.mjs";
