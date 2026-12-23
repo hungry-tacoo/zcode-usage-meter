@@ -115,4 +115,9 @@ MIT，见 [LICENSE](LICENSE)。
 
 ## 致谢
 
-基于 [noobxiaomeng/zcode-usage-hub](https://github.com/noobxiaomeng/zcode-usage-hub)（MIT）修改：用量统计、Token 与子代理伴生插件的主体、胶囊宽度控制来自该项目。GLM 团队套餐的查询方法参考了 [stablyai/orca](https://github.com/stablyai/orca)。
+本项目基于 [noobxiaomeng/zcode-usage-hub](https://github.com/noobxiaomeng/zcode-usage-hub)（MIT）修改，原项目的版权声明与许可予以保留（见 [LICENSE](LICENSE)）。
+
+- 来自原项目的部分：用量统计（轮数、步数、速率、token、缓存命中率）、Token 与子代理伴生插件的主体、胶囊文案的宽度控制。
+- 本项目的修改：底栏额度胶囊（当前席位的 GLM Coding Plan 剩余额度）、重新设计的面板（环形仪表、隐藏 / 恢复卡片）、同一来源下的多席位、GLM 团队套餐回退、DeepSeek 余额卡片，以及相应的测试。
+
+GLM 团队套餐的查询方法参考了 [stablyai/orca](https://github.com/stablyai/orca)。

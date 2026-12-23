@@ -1,13 +1,7 @@
 MIT License
 
 Copyright (c) 2026 noobxiaomeng
-Copyright (c) 2026 hungry-tacoo (modifications)
-
-Original work: zcode-usage-hub by noobxiaomeng.
-Modifications by hungry-tacoo (zcode-usage-meter): quota chip in the composer slot
-(remaining GLM Coding Plan quota of the current seat), redesigned dashboard with
-ring gauges and hide/restore cards, per-key quota seats, GLM team plan fallback,
-DeepSeek balance card, and the accompanying tests.
+Copyright (c) 2026 hungry-tacoo
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
