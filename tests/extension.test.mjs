@@ -36,7 +36,8 @@ const twoSeats = {
 const session = (sessionId) => ({ sessionId, workspace: "ws", isDraft: false, focused: true });
 const GLM = { providerId: "account:bigmodel-individual-coding-plan", modelId: "glm-5.4" };
 
-async function setup(t, { version = "4.2.1", locale = "zh-CN", visible = ["sess-a"], fx = null, settings = {}, config = providerConfig, context = {}, hidden = null, respond = null, models: modelList = [{ providerId: "account:bigmodel-individual-coding-plan", modelId: "glm-5.4" }] } = {}) {
+// extensionVersion / extensionPath / activateOptions 只给「有新版本」的用例用：让插件看起来像从本项目的 GitHub 市场装出来的。
+async function setup(t, { version = "4.2.1", locale = "zh-CN", visible = ["sess-a"], fx = null, settings = {}, config = providerConfig, context = {}, hidden = null, respond = null, models: modelList = [{ providerId: "account:bigmodel-individual-coding-plan", modelId: "glm-5.4" }], extensionVersion = "1.1.0", extensionPath = null, activateOptions = {} } = {}) {
   const root = mkdtempSync(join(tmpdir(), "usage-hub-ext-"));
   mkdirSync(join(root, "app.asar"));
   writeFileSync(join(root, "app.asar", "package.json"), JSON.stringify({ version }));
@@ -82,7 +83,7 @@ async function setup(t, { version = "4.2.1", locale = "zh-CN", visible = ["sess-
   const handlers = {};
   const values = { dataRoot, ...settings };
   const ctx = {
-    extension: { id: "zcode-usage-meter", version: "0.1.0", path: join(root, "plugin"), dataPath },
+    extension: { id: "zcode-usage-meter", version: extensionVersion, path: extensionPath ?? join(root, "plugin"), dataPath },
     log: { info() {}, warn: (message) => warnings.push(String(message)), error: (message) => warnings.push(String(message)) },
     env: { onDidChange(listener) { handlers.locale = listener; listener({ locale }); } },
     settings: {
@@ -117,12 +118,14 @@ async function setup(t, { version = "4.2.1", locale = "zh-CN", visible = ["sess-
     commands: { register(id, run) { commands.set(id, run); } },
     views: { register(id, view) { views.set(id, view); }, open: async (id, scope) => { opened.push({ id, scope }); } },
   };
-  await activate(ctx);
+  await activate(ctx, activateOptions);
   const last = (key) => updates.get(key)?.at(-1);
   // 等后台的刷新（设置变化后的重新配置、定时器触发的那一轮）跑完
   const settle = async () => { for (let i = 0; i < 6; i++) await new Promise((resolve) => setImmediate(resolve)); };
+  // 等启动后那次「检查更新」跑完（它用的是真的 setTimeout）
+  const settleUpdate = async () => { for (let i = 0; i < 4; i++) { await new Promise((resolve) => setTimeout(resolve, 5)); await settle(); } };
   return {
-    ctx, updates, warnings, commands, views, opened, settingsUpdates, contexts, contextInputs, modelCalls, handlers, values, calls, intervals, last, settle,
+    ctx, updates, warnings, commands, views, opened, settingsUpdates, contexts, contextInputs, modelCalls, handlers, values, calls, intervals, last, settle, settleUpdate,
     generate: (sessionId, phase, rate, extra = {}) => handlers.generate({
       sessionId, workspace: "ws", requestId: extra.requestId ?? "req-1", model: extra.model ?? { providerId: "deepseek", modelId: "deepseek-chat" },
       phase, outputTokensPerSecond: rate, ...extra,
@@ -319,6 +322,186 @@ test("the session's model decides which seat is worth switching to", async (t) =
   });
   assert.equal((await roomy.tools().quota.run({}, { view: { sessionId: "sess-a" } })).switchTo, null);
   assert.equal(roomy.last("sess-a").tooltip, "5小时 剩余62% · 本周 剩余91%\n\n点击打开用量面板 →");
+});
+
+// ── 有新版本时提醒 ──
+// 搭一个「像从本项目的 GitHub 市场装出来的」环境：假的家目录（带插件市场注册表）+ 形状正确的插件路径。
+// 注册表和路径都在临时目录里，绝不碰真实的 ~/.zcode。
+const PUBLISHED = "hungry-tacoo/zcode-usage-meter";
+const MANIFEST_URL = `https://raw.githubusercontent.com/${PUBLISHED}/main/marketplace.json`;
+const publishedManifest = (version) => ({ name: "zcode-usage-meter-market", plugins: [{ name: "zcode-usage-meter", version }, { name: "zcode-usage-tokens", version: "99.0.0" }] });
+
+function fakeInstall(t, { repo = PUBLISHED } = {}) {
+  const home = mkdtempSync(join(tmpdir(), "usage-home-"));
+  mkdirSync(join(home, ".zcode", "cli", "plugins"), { recursive: true });
+  writeFileSync(join(home, ".zcode", "cli", "plugins", "known_marketplaces.json"), JSON.stringify({ version: 1, marketplaces: [
+    { id: "zcode-plugins-official", name: "zcode-plugins-official", source: { source: "url", url: "https://cdn.example.com/marketplace.json" } },
+    { id: "zcode-usage-meter-market", name: "zcode-usage-meter-market", source: { source: "github", repo } },
+  ] }));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  return { home, path: join(home, ".zcode", "cli", "plugins", "cache", "zcode-usage-meter-market", "zcode-usage-meter", "1.1.0") };
+}
+
+test("a newer published version is reported to the dashboard and the hover card; nothing else is contacted", async (t) => {
+  const install = fakeInstall(t);
+  const updateCalls = [];
+  // 首检延迟：启动最忙的那一下不查，过一会儿才查。这里设 150ms，能明显看到「之前不查、之后查」
+  const h = await setup(t, {
+    fx: seededDb(), extensionPath: install.path,
+    activateOptions: { home: install.home, firstUpdateCheckMs: 150, fetch: async (url, init) => {
+      updateCalls.push({ url, init });
+      return new Response(JSON.stringify(publishedManifest("1.2.0")), { status: 200 });
+    } },
+  });
+  // 首检到点之前：悬停卡片没有提醒，面板工具也不会触发检查
+  await h.tools().quota.run({}, { view: { sessionId: "sess-a" } });
+  await h.settle();
+  assert.equal(updateCalls.length, 0);
+  assert.equal(h.last("sess-a").tooltip, "余额 ¥0.61（充值 ¥0.61 · 赠送 ¥0.00）\n\n点击打开用量面板 →");
+  // 到点后查了一次：只请求那一个地址，不带任何头
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  await h.settleUpdate();
+  assert.equal(updateCalls.length, 1);
+  assert.equal(updateCalls[0].url, MANIFEST_URL);
+  assert.equal(updateCalls[0].init.headers, undefined);
+  // 额度接口的请求照旧只发给厂商；检查更新的请求不和它们混在一起
+  // 额度接口的请求照旧只发给厂商；检查更新的请求不和它们混在一起
+  assert.ok(h.calls.every((call) => !String(call.url).includes("github")), h.calls.map((call) => call.url).join());
+  // 查到之后悬停卡片多了一行
+  assert.equal(h.last("sess-a").tooltip, "余额 ¥0.61（充值 ¥0.61 · 赠送 ¥0.00）\n↑ 有新版本 1.2.0：在 设置 → 插件 里更新\n\n点击打开用量面板 →");
+  // 面板工具带回版本信息
+  const quota = await h.tools().quota.run({}, { view: { sessionId: "sess-a" } });
+  await h.settle();
+  assert.deepEqual([quota.updateTo, quota.currentVersion], [{ version: "1.2.0" }, "1.1.0"]);
+  // 限频：之后再刷新额度不会重复联网
+  await h.tools().quota.run({}, { view: { sessionId: "sess-a" } });
+  await h.settle();
+  assert.equal(updateCalls.length, 1);
+  // 换语言后提醒跟着换
+  await h.setLocale("en-US");
+  assert.match(h.last("sess-a").tooltip, /↑ Version 1\.2\.0 available/);
+});
+
+test("with no newer version, or offline, the plugin behaves exactly as before", async (t) => {
+  const outcomes = [publishedManifest("1.1.0"), publishedManifest("1.0.0"), { plugins: [] }, "<html>not json</html>"];
+  for (const outcome of outcomes) {
+    const install = fakeInstall(t);
+    const h = await setup(t, {
+      fx: seededDb(), extensionPath: install.path,
+      activateOptions: { home: install.home, firstUpdateCheckMs: 0, fetch: async () => new Response(typeof outcome === "string" ? outcome : JSON.stringify(outcome), { status: 200 }) },
+    });
+    await h.settleUpdate();
+    assert.equal((await h.tools().quota.run({}, { view: { sessionId: "sess-a" } })).updateTo, null, JSON.stringify(outcome).slice(0, 40));
+    assert.equal(h.last("sess-a").tooltip, "余额 ¥0.61（充值 ¥0.61 · 赠送 ¥0.00）\n\n点击打开用量面板 →");
+  }
+  // 断网 / 证书校验失败：用户那边什么都不显示，但日志里留一条原因（不然功能静默失效了没人知道）
+  const install = fakeInstall(t);
+  const offline = await setup(t, {
+    fx: seededDb(), extensionPath: install.path,
+    activateOptions: { home: install.home, firstUpdateCheckMs: 0, fetch: async () => { throw new TypeError("fetch failed"); } },
+  });
+  await offline.settleUpdate();
+  assert.equal((await offline.tools().quota.run({}, { view: { sessionId: "sess-a" } })).updateTo, null);
+  // 额度、悬停卡片都和没有这个功能时一样
+  assert.equal(offline.last("sess-a").text, "1 轮 2 步 · 50 tok/s");
+  assert.equal(offline.last("sess-a").tooltip, "余额 ¥0.61（充值 ¥0.61 · 赠送 ¥0.00）\n\n点击打开用量面板 →");
+  assert.equal(offline.warnings.filter((message) => /could not check for updates/.test(message)).length, 1, offline.warnings.join("\n"));
+  assert.match(offline.warnings.find((message) => /could not check for updates/.test(message)), /fetch failed/);
+  // 再刷新几次：同一种原因不重复写
+  await offline.tools().quota.run({}, { view: { sessionId: "sess-a" } });
+  await offline.settleUpdate();
+  assert.equal(offline.warnings.filter((message) => /could not check for updates/.test(message)).length, 1);
+});
+
+test("the certificate error a re-signing proxy causes is named in the log, not swallowed", async (t) => {
+  // 一种真实网络环境（2026-12-24 实测）：本机代理重签 GitHub 的证书，ZCode 运行时里 fetch 报
+  // UNABLE_TO_VERIFY_LEAF_SIGNATURE。这时功能用不了，但必须能在日志里看出来。
+  const install = fakeInstall(t);
+  const h = await setup(t, {
+    fx: seededDb(), extensionPath: install.path,
+    activateOptions: { home: install.home, firstUpdateCheckMs: 0, fetch: async () => {
+      throw new TypeError("fetch failed", { cause: Object.assign(new Error("self-signed certificate in certificate chain"), { code: "UNABLE_TO_VERIFY_LEAF_SIGNATURE" }) });
+    } },
+  });
+  await h.settleUpdate();
+  assert.equal((await h.tools().quota.run({}, { view: { sessionId: "sess-a" } })).updateTo, null);
+  assert.match(h.last("sess-a").tooltip, /^余额 ¥0\.61/);
+  const line = h.warnings.find((message) => /could not check for updates/.test(message));
+  assert.match(line ?? "", /UNABLE_TO_VERIFY_LEAF_SIGNATURE/, h.warnings.join("\n"));
+});
+
+test("a local checkout or someone else's fork never asks GitHub about updates", async (t) => {
+  const updateCalls = [];
+  const fetch = async (url) => { updateCalls.push(url); return new Response(JSON.stringify(publishedManifest("9.9.9")), { status: 200 }); };
+  // 普通的测试桩（插件路径是临时目录，不是从市场装的）
+  const local = await setup(t, { fx: seededDb(), activateOptions: { firstUpdateCheckMs: 0, fetch } });
+  await local.settleUpdate();
+  assert.equal((await local.tools().quota.run({}, { view: { sessionId: "sess-a" } })).updateTo, null);
+  // 别人的 fork
+  const fork = fakeInstall(t, { repo: "someone-else/zcode-usage-meter" });
+  const other = await setup(t, { fx: seededDb(), extensionPath: fork.path, activateOptions: { home: fork.home, firstUpdateCheckMs: 0, fetch } });
+  await other.settleUpdate();
+  await other.tools().quota.run({}, { view: { sessionId: "sess-a" } });
+  await other.settle();
+  assert.equal(updateCalls.length, 0, updateCalls.join());
+  assert.equal(other.last("sess-a").tooltip, "余额 ¥0.61（充值 ¥0.61 · 赠送 ¥0.00）\n\n点击打开用量面板 →");
+});
+
+test("the update the extension reported reaches the dashboard data", async (t) => {
+  const install = fakeInstall(t);
+  const h = await setup(t, {
+    fx: seededDb(), extensionPath: install.path,
+    activateOptions: { home: install.home, firstUpdateCheckMs: 0, fetch: async () => new Response(JSON.stringify(publishedManifest("1.2.0")), { status: 200 }) },
+  });
+  await h.settleUpdate();
+  const quota = await h.tools().quota.run({}, { view: { sessionId: "sess-a" } });
+  // 面板是另一段代码（dashboard/index.html），它怎么画由 tests/dashboard.test.mjs 负责；这里只确认数据到位
+  assert.deepEqual([quota.updateTo?.version, quota.currentVersion], ["1.2.0", "1.1.0"]);
+});
+
+test("turning the checkForUpdates setting off stops the requests and clears the reminder", async (t) => {
+  const install = fakeInstall(t);
+  const updateCalls = [];
+  const fetch = async () => { updateCalls.push(1); return new Response(JSON.stringify(publishedManifest("1.2.0")), { status: 200 }); };
+  const h = await setup(t, {
+    fx: seededDb(), extensionPath: install.path,
+    activateOptions: { home: install.home, firstUpdateCheckMs: 0, fetch },
+  });
+  await h.settleUpdate();
+  assert.equal(updateCalls.length, 1);
+  assert.match(h.last("sess-a").tooltip, /有新版本 1\.2\.0/);
+  // 关掉开关：不再联网，已经显示的提醒收掉
+  h.values.checkForUpdates = false;
+  await h.changeSettings();
+  await h.settle();
+  assert.equal(updateCalls.length, 1);
+  assert.equal(h.last("sess-a").tooltip, "余额 ¥0.61（充值 ¥0.61 · 赠送 ¥0.00）\n\n点击打开用量面板 →");
+  assert.equal((await h.tools().quota.run({}, { view: { sessionId: "sess-a" } })).updateTo, null);
+  await h.intervals.at(-1).fn();
+  await h.settle();
+  assert.equal(updateCalls.length, 1);
+  // 重新打开：恢复检查（限频还在，所以不立刻重查；到点后会查）
+  h.values.checkForUpdates = true;
+  await h.changeSettings();
+  await h.settle();
+  assert.equal(updateCalls.length, 1);
+});
+
+test("with the setting off from the start, the plugin never contacts GitHub — not even on first run", async (t) => {
+  const install = fakeInstall(t);
+  const updateCalls = [];
+  const h = await setup(t, {
+    fx: seededDb(), extensionPath: install.path, settings: { checkForUpdates: false },
+    activateOptions: { home: install.home, firstUpdateCheckMs: 0, fetch: async () => { updateCalls.push(1); return new Response(JSON.stringify(publishedManifest("9.9.9")), { status: 200 }); } },
+  });
+  await h.settleUpdate();
+  await h.intervals.at(-1).fn();
+  await h.settle();
+  assert.equal(updateCalls.length, 0);
+  assert.equal((await h.tools().quota.run({}, { view: { sessionId: "sess-a" } })).updateTo, null);
+  assert.doesNotMatch(h.last("sess-a").tooltip, /有新版本/);
+  // 关着的时候连失败日志也不写
+  assert.ok(!h.warnings.some((message) => /could not check for updates/.test(message)), h.warnings.join("\n"));
 });
 
 test("two seats of one plan: the chip follows the session's seat and the panel tool lists both", async (t) => {

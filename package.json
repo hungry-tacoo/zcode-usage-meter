@@ -1,6 +1,6 @@
 {
   "name": "zcode-usage-meter",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "description": "Composer chips for ZCode Desktop: the remaining GLM Coding Plan quota of the current seat (session turns, steps and tok/s when there is none), session tokens and cache hit rate, and an optional subagent chip.",
   "license": "MIT",

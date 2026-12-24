@@ -225,6 +225,8 @@ const chinese = {
   open: "点击打开用量面板 →",
   // 建议换席位：席位名、窗口名、那个席位在这个窗口的剩余百分比
   switchSeat: (label, window, left) => `↷ 建议换到 ${label}（${window} 剩余 ${left}%）`,
+  // 有新版本：只提醒，更新走 ZCode 的「设置 → 插件」
+  updateAvailable: (version) => `↑ 有新版本 ${version}：在 设置 → 插件 里更新`,
   openTokens: "点击打开 Token 面板 →",
   // 合计行之后是子代理行：只在确有子代理且数据可用时出现；并入时合计行写明口径。
   tokenRows: (view) => [
@@ -259,6 +261,7 @@ const english = {
   staleLegend: "*cached",
   open: "Open usage dashboard →",
   switchSeat: (label, window, left) => `↷ Switch to ${label} (${window} ${left}% left)`,
+  updateAvailable: (version) => `↑ Version ${version} available: update under Settings → Plugins`,
   openTokens: "Open token dashboard →",
   tokenRows: (view) => [
     `Turn in ${count(view.turn?.inputTokens)} · out ${count(view.turn?.outputTokens)} · cached ${count(view.turn?.cacheReadTokens)} (${hitRate(view.turn?.cacheHitRate)})`,
@@ -296,17 +299,29 @@ function switchRow(suggestion, copy) {
   return copy.switchSeat(suggestion.label, window, left);
 }
 
-// 会话悬浮卡片：一行当前席位的额度（带各窗口的剩余比例，不写来源名），有建议时加一行「建议换席位」，再加空行与引导行。
-// 轮次 / 速率 / 首字在面板里看。超过 200 字符时依次让出：建议行 → 备注 → stale 图例（额度数字始终保留），最后把额度行截到放得下。
+// 「有新版本」一行：只提醒，更新走 ZCode 的「设置 → 插件」。
+const updateRow = (update, copy) => (update?.version ? copy.updateAvailable(update.version) : null);
+
+// 会话悬浮卡片：一行当前席位的额度（带各窗口的剩余比例，不写来源名），之后是可选的「建议换席位」「有新版本」两行，
+// 再加空行与引导行。轮次 / 速率 / 首字在面板里看。
+// 超过 200 字符时依次让出：新版本行 → 建议行 → 备注 → stale 图例（额度数字始终保留），最后把额度行截到放得下。
 export function sessionTooltipText(view, copy) {
   const quotaLines = [
     quotaRow(view, copy),
     quotaRow(view, copy, { note: false }),
     quotaRow(view, copy, { note: false, legend: false }),
   ];
-  const suggestion = switchRow(view.switchTo, copy);
-  const withSuggestion = suggestion && fitsCard([quotaLines[0], suggestion], copy.open) ? [quotaLines[0], suggestion] : null;
-  const chosen = withSuggestion ?? [quotaLines.find((line) => fitsCard([line], copy.open)) ?? quotaLines[2].slice(0, TOOLTIP_MAX - copy.open.length - 2)];
+  const optional = [switchRow(view.switchTo, copy), updateRow(view.updateTo, copy)].filter(Boolean);
+  // 额度行 + 尽量多的可选行（靠前的优先）：找第一个整体放得下的组合
+  let chosen = null;
+  for (const line of quotaLines) {
+    const kept = [];
+    for (const extra of optional) if (fitsCard([line, ...kept, extra], copy.open)) kept.push(extra);
+    if (fitsCard([line, ...kept], copy.open)) { chosen = [line, ...kept]; break; }
+    // 这条额度行自己放得下但一行可选的都带不下：也认，换下一条更短的额度行未必更好
+    if (fitsCard([line], copy.open)) { chosen = [line]; break; }
+  }
+  chosen ??= [quotaLines[2].slice(0, TOOLTIP_MAX - copy.open.length - 2)];
   return composeCard([chosen], chosen[0], copy.open);
 }
 

@@ -31,6 +31,9 @@
   .chip { font-size: 11px; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); background: var(--panel); }
   .chip.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, transparent); background: color-mix(in srgb, var(--ok) 10%, transparent); }
   .chip.bad { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 40%, transparent); background: color-mix(in srgb, var(--bad) 10%, transparent); }
+  /* 「有新版本」：用强调色（不是错误色），只是提醒；规则里写了 display，hidden 属性要单独指定才生效 */
+  .chip.update { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, transparent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+  .chip.update[hidden] { display: none; }
   #theme { margin-left: auto; }
   button, input { font: inherit; color: inherit; }
   button { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 5px 12px; cursor: pointer; box-shadow: var(--shadow); }
@@ -153,6 +156,7 @@
 <body>
 <header>
   <h1 id="title" data-i18n="title">用量与额度</h1>
+  <span id="updateTag" class="chip update" role="status" hidden></span>
   <span id="session" class="muted">—</span>
   <span id="status" class="chip">…</span>
   <button id="theme" type="button" title="切换明暗主题">◐</button>
@@ -233,6 +237,7 @@
       hiddenLabel: "已隐藏：", restore: "恢复", restoreAll: "全部恢复",
       allHidden: "所有额度来源都已隐藏，可在下方恢复。",
       switchBefore: "建议换到 ", switchMid: "：它的 ", switchTail: " 窗口还剩 ", switchEnd: "。在输入框的模型选择器里切换即可。",
+      updateTag: "有新版本", updateTip: "插件不会自己安装更新。打开 设置 → 插件，点「更新」后重启 ZCode。", updateCurrent: "当前版本",
       noSession: "未识别到会话"
     },
     en: {
@@ -255,6 +260,7 @@
       hiddenLabel: "Hidden:", restore: "Restore", restoreAll: "Restore all",
       allHidden: "All quota sources are hidden. Restore them below.",
       switchBefore: "Consider switching to ", switchMid: ": its ", switchTail: " window still has ", switchEnd: " left. Switch in the composer's model picker.",
+      updateTag: "Update available", updateTip: "The plugin never installs updates itself. Open Settings → Plugins, click Update, then restart ZCode.", updateCurrent: "Installed version",
       noSession: "No session detected"
     }
 
@@ -530,7 +536,22 @@
     hint.hidden = false;
   }
 
+  // 「有新版本」标签：扩展端查到新版本时显示在标题旁（「有新版本 1.2.0」）。只是提醒，更新走 ZCode 的 设置 → 插件。
+  // 版本号来自远端清单，一律用 textContent 放进去，不拼 HTML。
+  function renderUpdateTag(update, currentVersion) {
+    var tag = $("updateTag");
+    var version = update && update.version;
+    if (!version) { tag.hidden = true; tag.replaceChildren(); return; }
+    var text = t.updateTag + " " + version;
+    if (tag.textContent !== text) tag.replaceChildren(document.createTextNode(text));
+    // 悬停时说明怎么做；当前版本知道的话一并写上
+    tag.title = t.updateTip + (currentVersion ? " " + t.updateCurrent + " " + currentVersion : "");
+    tag.hidden = false;
+  }
+
   function renderQuota(data) {
+    // 新版本提醒独立于额度数据：额度没变时会跳过下面的重建，所以先单独刷新它
+    renderUpdateTag(data.updateTo, data.currentVersion);
     // 数据和上一次一样就不重建（见 renderSnapshot 上面的说明）；重置倒计时跟着数据刷新一起更新
     var quotaKey = JSON.stringify([language, data]);
     if (quotaKey === lastQuotaKey) return;

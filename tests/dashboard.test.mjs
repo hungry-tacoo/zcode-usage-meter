@@ -278,6 +278,45 @@ test("the dashboard shows a switch hint above the cards only when the extension 
   assert.equal((await renderDashboard({ tools: { snapshot, quota: quotaWith({ switchTo: { window: { zh: "5h" } } }) } })).el("switchHint").hidden, true);
 });
 
+test("the dashboard shows an update tag next to the title only when a newer version was published", async () => {
+  // 没有新版本（字段缺失、为空）：标签不显示
+  for (const none of [undefined, null, {}, { version: "" }]) {
+    const page = await renderDashboard({ tools: { snapshot, quota: quotaWith({ updateTo: none, currentVersion: "1.1.0" }) } });
+    assert.equal(page.el("updateTag").hidden, true, JSON.stringify(none));
+    assert.equal(page.text("updateTag"), "");
+  }
+  const page = await renderDashboard({ tools: { snapshot, quota: quotaWith({ updateTo: { version: "1.2.0" }, currentVersion: "1.1.0" }) } });
+  assert.equal(page.el("updateTag").hidden, false);
+  assert.equal(page.text("updateTag"), "有新版本 1.2.0");
+  assert.equal(page.el("updateTag").title, "插件不会自己安装更新。打开 设置 → 插件，点「更新」后重启 ZCode。 当前版本 1.1.0");
+  // 标签的样式类写在静态 HTML 里（假 DOM 不解析 HTML，所以直接核对源码）：默认隐藏，免得没查到之前闪一下
+  assert.match(html, /<span id="updateTag" class="chip update" role="status" hidden><\/span>/);
+  // 版本号里的 HTML 不被执行（它来自远端的清单）
+  const hostile = await renderDashboard({ tools: { snapshot, quota: quotaWith({ updateTo: { version: "<img src=x onerror=alert(1)>" }, currentVersion: "1.1.0" }) } });
+  assert.equal(page.find("updateTag", (node) => node.tagName === "IMG").length, 0);
+  const english = await renderDashboard({ tools: { snapshot: { ...snapshot, locale: "en" }, quota: quotaWith({ updateTo: { version: "1.2.0" }, currentVersion: "1.1.0" }) }, locale: "en-US" });
+  assert.equal(english.text("updateTag"), "Update available 1.2.0");
+  // 样式：标签有自己的 display 规则，hidden 属性要单独写一条才生效
+  assert.match(html, /\.chip\.update\[hidden\]\s*\{\s*display:\s*none;/);
+});
+
+test("an update that shows up between two identical quota readings is still displayed", async () => {
+  // 面板每 2 秒读一次；额度数据没变时整块跳过重建。新版本提醒是 15 秒后才查到的，必须独立于额度数据刷新
+  let updateTo = null;
+  const page = await renderDashboard({ tools: { snapshot, quota: () => quotaWith({ updateTo }) } });
+  assert.equal(page.el("updateTag").hidden, true);
+  updateTo = { version: "1.2.0" };
+  await page.retick();
+  await flush();
+  assert.equal(page.el("updateTag").hidden, false);
+  assert.equal(page.text("updateTag"), "有新版本 1.2.0");
+  // 额度卡片没有被重建（数据没变）
+  const firstCard = cards(page)[0];
+  await page.retick();
+  await flush();
+  assert.equal(cards(page)[0], firstCard);
+});
+
 test("hiding every card leaves a notice and the restore bar", async () => {
   const all = quota.results.map((result) => result.source);
   const page = await renderDashboard({ tools: { snapshot, quota: quotaWith({ hidden: all }) } });

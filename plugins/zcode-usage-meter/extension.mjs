@@ -7,6 +7,7 @@ import { readSessionSnapshot } from "./scripts/stats.mjs";
 import { pickCopy, quotaStatusText, sessionStatusText, sessionTooltipText } from "./scripts/format.mjs";
 import { candidateProviderConfigPaths, findProviderConfig, loadProviderRules } from "./scripts/credentials.mjs";
 import { createQuotaService, seatToSwitchTo } from "./scripts/quota.mjs";
+import { createUpdateChecker, isPublishedInstall } from "./scripts/update-check.mjs";
 
 const SLOT_ID = "usage";
 const VIEW_ID = "usage-dashboard";
@@ -61,7 +62,8 @@ async function currentLocale(ctx) {
   }
 }
 
-export async function activate(ctx) {
+// options 只给测试用：{ home, fetch, firstUpdateCheckMs }。宿主只传 ctx，不传 options。
+export async function activate(ctx, { home, fetch: fetchImpl = globalThis.fetch, firstUpdateCheckMs = 15_000 } = {}) {
   // 扩展 API 1.4.0（含槽位）从 ZCode 3.18.2 起可用；更早的版本没有这些接口。
   let version;
   try {
@@ -132,6 +134,46 @@ export async function activate(ctx) {
     return state;
   }
 
+  // 有新版本时提醒（不自动安装：安装走 ZCode 自己的「插件 → 更新」）。只对本项目 GitHub 市场装的用户查，
+  // 6 小时一次，没网或查不到就安静跳过。启动后过一会儿才查第一次（不拖慢启动，也不在启动最忙的时候抢网络）；
+  // 之后每轮刷新额度时顺带调用（内部限频）。设置 checkForUpdates（默认开）关掉后完全不发这个请求。
+  // options 只给测试用（家目录、首次检查的延迟、fetch）；宿主调用时不传。
+  const updateChecker = createUpdateChecker({ rootPath: ctx.extension?.path, currentVersion: ctx.extension?.version, fetch: fetchImpl, home });
+  let updateAvailable = null; // { version }：有新版本时非空
+  let updateStarted = false; // 首次检查是否已经到点：到点之前刷新额度不触发检查
+  let updateInFlight = null; // 进行中的检查：并发调用共用同一次，不各查各的
+  const updateErrorsLogged = new Set(); // 已经写进日志的失败原因（每种只写一次）
+  const updateChecksEnabled = () => values.checkForUpdates !== false; // 没设过 = 开
+  function refreshUpdate() {
+    // 用户关了开关：不联网，也把已经显示的提醒收掉（每次调用都走到这里，所以关掉开关后下一轮刷新就干净了）
+    if (!updateChecksEnabled()) {
+      if (updateAvailable) { updateAvailable = null; for (const sessionId of sessions.keys()) show(sessionId); }
+      return Promise.resolve();
+    }
+    // 本地运行 / 别人的 fork：不联网
+    if (!isPublishedInstall(ctx.extension?.path, { home })) return Promise.resolve();
+    if (!updateStarted) return Promise.resolve();
+    updateInFlight ??= (async () => {
+      try {
+        updateAvailable = await updateChecker.check();
+      } catch (error) {
+        warnOnce("update check", error);
+      }
+      // 查不成时对用户保持安静，但日志里留一条（每种原因只写一次）：不然「连不上」和「没有新版本」
+      // 从外面分不出来，功能静默失效了也没人知道。证书类错误在这里最常见——本机代理重签了 GitHub 的证书。
+      if (updateChecker.lastError) {
+        if (!updateErrorsLogged.has(updateChecker.lastError)) {
+          updateErrorsLogged.add(updateChecker.lastError);
+          ctx.log.warn(`Usage & Quota: could not check for updates (${updateChecker.lastError}); update reminders stay off until a check succeeds`);
+        }
+      }
+      if (updateAvailable) for (const sessionId of sessions.keys()) show(sessionId);
+    })().finally(() => { updateInFlight = null; });
+    return updateInFlight;
+  }
+  const updateTimer = setTimeout(() => { updateStarted = true; guarded("update check", refreshUpdate()); }, firstUpdateCheckMs);
+  updateTimer.unref?.();
+
   // 各 provider 提供的模型（models.list）：判断「另一个席位能不能跑当前模型」用。一分钟拉一次，失败就当没有。
   let models = null;
   let modelsFetchedAt = 0;
@@ -177,11 +219,13 @@ export async function activate(ctx) {
     const quotaText = result?.ok ? quotaStatusText({ windows: result.windows, compact: values.compactQuotaChip === true }, copy) : null;
     return {
       text: quotaText ?? sessionStatusText({ turns: snapshot?.turns.total ?? null, steps: snapshot?.session.requests ?? 0, rate }, copy),
-    // 悬停卡片只有额度一行：当前席位的额度与重置时间；没有额度结果时写原因。当前席位快用完且另一个席位可换时，加一行建议。
+    // 悬停卡片只有额度一行：当前席位的额度与重置时间；没有额度结果时写原因。当前席位快用完且另一个席位可换时，加一行建议；
+    // 有新版本时再加一行提醒。
     tooltip: sessionTooltipText({
       quotas: result?.ok ? [result] : [],
       quotaNote: quotaNote(state, result, state?.providerId ? quota.sourceFor(state.providerId) : undefined),
       switchTo: result?.ok ? switchSuggestion(state) : null,
+      updateTo: updateAvailable,
     }, copy),
     };
   }
@@ -225,6 +269,9 @@ export async function activate(ctx) {
   // 刷新有 key 的来源，以及各会话当前 provider 对应的来源（没 key 的会得到 no-key 结果，用于提示）。
   // 同时拉一次模型列表（有 TTL），「建议换席位」要用它判断另一个席位能不能跑当前模型。
   async function refreshQuota() {
+    // 更新检查要联网，不等它：面板不该因为 GitHub 连不上而卡住。内部 6 小时限频，几乎每次都直接返回；
+    // 首次检查到点之前这里是空操作。放在下面的提前返回之前，这样即使一个额度来源都没配，也能知道有新版本。
+    void refreshUpdate();
     await guarded("models", refreshModels());
     const wanted = new Set(quota.withKeys());
     for (const state of sessions.values()) {
@@ -327,6 +374,9 @@ export async function activate(ctx) {
             hidden: [...hiddenSources],
             // 当前席位快用完时建议换到的席位（面板在额度来源顶部提示）；没有可换的席位时为 null。
             switchTo: state ? switchSuggestion(state) : null,
+            // 有新版本时非空 { version }：面板提示去「设置 → 插件」里更新。插件不自己安装。
+            updateTo: updateAvailable,
+            currentVersion: ctx.extension?.version ?? null,
           };
         },
       },

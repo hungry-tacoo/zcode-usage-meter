@@ -78,8 +78,25 @@ ZCode 的扩展接口不允许插件替用户切换会话的模型（没有设�
 | `deepseekApiKey` / `opencodeGoApiKey` | 可选；默认自动读取。 |
 | `dataRoot` | 可选；ZCode 数据根目录（其下有 `.zcode/v2/provider_config.json`），留空自动探测。 |
 | `compactQuotaChip` | 默认关。界面字号调大到 15px 后底栏额度胶囊会被截断，打开它改用更紧凑的写法。 |
+| `checkForUpdates` | 默认开。定期读 GitHub 上本项目的版本号，有新版本时提醒（见下文「检查更新」）。关掉后不发这个请求。 |
 
 面板里的 `saveSettings` 只认清单里声明的键；空值表示清除；返回值不回显内容。命令行 `/usage` 与面板使用同一套来源识别。
+
+## 检查更新
+
+**只提醒，不安装。** ZCode 4.2.1 没有让插件自我更新的接口（能力表里没有更新插件、刷新市场的调用），插件也不去动自己所在的目录；安装永远走 ZCode 的「插件 → 更新」。这个功能只替用户省掉「发现出了新版本」这一步。
+
+`scripts/update-check.mjs`：
+
+- **查什么**：`GET https://raw.githubusercontent.com/hungry-tacoo/zcode-usage-meter/main/marketplace.json`，取主插件条目的 `version`。不带任何头和数据，不跟随重定向，8 秒超时。
+- **版本比较**：`compareVersions()` 按数字逐段比较，支持 `v` 前缀和 prerelease（`1.2.0-beta.1` 排在 `1.2.0` 之前）；认不出的版本号当作「说不出新旧」，不提醒。
+- **谁会查**：只有 `isPublishedInstall()` 为真时——从插件路径（`…/plugins/cache/<市场名>/<插件名>/<版本>/`）取出市场名，再到 `~/.zcode/cli/plugins/known_marketplaces.json` 里确认这个市场的来源是 GitHub 上的 `hungry-tacoo/zcode-usage-meter`。在仓库目录里直接运行的、从本地目录装的、用别人 fork 装的，都不查。
+- **多久查一次**：启动 15 秒后查第一次（`firstUpdateCheckMs`；启动最忙的那一下不查），之后每 6 小时（`CHECK_INTERVAL_MS`）。到点之前刷新额度不会触发检查。并发调用共用同一次进行中的检查。
+- **失败怎么办**：`check()` 永不抛错。没网、超时、证书校验失败、清单不是 JSON，一律返回 `null`（没有提醒），原因记在 `checker.lastError` 里，扩展端按「每种原因只写一次」写进日志：`Usage & Quota: could not check for updates (<原因>); update reminders stay off until a check succeeds`。
+
+失败时对用户是安静的，所以从界面上分不出「没有新版本」和「根本没连上」——要确认功能是否在工作，看日志里有没有上面那一行。
+
+**已知会在某些网络环境下失效**：如果本机的代理会重签 GitHub 的证书（一些企业网络、抓包工具、本机代理），ZCode 运行时里的 `fetch` 会报 `UNABLE_TO_VERIFY_LEAF_SIGNATURE`，检查永远失败。这时日志里会看到 `network (UNABLE_TO_VERIFY_LEAF_SIGNATURE)`。这是环境问题，插件不去绕过证书校验；解决办法是让 ZCode 进程使用系统信任的证书库（Node 的 `NODE_USE_SYSTEM_CA=1`，它不是关闭校验）。
 
 ## 数据与口径
 
@@ -94,6 +111,7 @@ ZCode 的扩展接口不允许插件替用户切换会话的模型（没有设�
 ## 隐私
 
 - API Key 只在内存里发给对应厂商的接口；不写日志、不写入缓存文件、不在界面回显。
+- 联网的只有两类请求：各厂商的额度 / 余额接口（见「席位与额度来源」），以及检查更新时对 GitHub `raw.githubusercontent.com` 的一个 GET（不带任何头和数据，可用 `checkForUpdates` 关掉）。
 - 落盘的只有插件数据目录下的两个文件：`quota-cache.json`（最近一次成功的额度结果，用于重启后先显示旧值）和 `hidden-sources.json`（被隐藏的来源 id 列表）。
 - Key 指纹是 Key 的 SHA-256 前 8 位，只用于区分席位：由它反推 Key 不可行，缓存与隐藏列表里出现的也只是这个后缀。
 

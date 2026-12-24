@@ -1,6 +1,6 @@
 {
   "name": "zcode-usage-meter",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Shows the remaining GLM Coding Plan quota of the current seat at the bottom of the ZCode Desktop composer (🟢5h 62% 🟢wk 91%); hover for each window's remaining quota and reset time, click for a dashboard with gauges, turn and session statistics, every configured seat and balance, /usage for a report. Falls back to turns, steps and tok/s when the provider has no quota API. Supports team plans and several keys. Install the companion zcode-usage-tokens for the token chip. Requires ZCode 3.18.2+.",
   "description_i18n": {
     "en": "Shows the remaining GLM Coding Plan quota of the current seat at the bottom of the ZCode Desktop composer (🟢5h 62% 🟢wk 91%); hover for each window's remaining quota and reset time, click for a dashboard with gauges, turn and session statistics, every configured seat and balance, /usage for a report. Falls back to turns, steps and tok/s when the provider has no quota API. Supports team plans and several keys. Install the companion zcode-usage-tokens for the token chip. Requires ZCode 3.18.2+.",
@@ -97,6 +97,13 @@
       "description": "界面字号调大到 15px 后，底栏的额度胶囊（如「🟢5h 62% 🟢周 91%」）放不进宿主的文字区、会被截断；打开后按 13px 文字的宽度选写法（如「🟢5h 62% 🟢周91%」）。默认界面字号下不需要。",
       "type": "boolean",
       "default": false,
+      "required": false
+    },
+    "checkForUpdates": {
+      "title": "检查插件更新（只提醒）",
+      "description": "默认开。插件启动 15 秒后、之后每 6 小时，读取 GitHub 上本项目市场清单里的版本号（一个不带任何数据的 GET 请求）；有新版本时在面板和悬停卡片里提醒。只提醒、不自动安装，更新在 设置 → 插件 里点。只对本项目 GitHub 市场安装的用户生效。关掉后不发起这个请求。",
+      "type": "boolean",
+      "default": true,
       "required": false
     }
   }

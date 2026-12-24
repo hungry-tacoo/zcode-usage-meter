@@ -8,7 +8,7 @@
     {
       "name": "zcode-usage-meter",
       "source": "./plugins/zcode-usage-meter",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Shows the remaining GLM Coding Plan quota of the current seat at the bottom of the ZCode Desktop composer (🟢5h 62% 🟢wk 91%); hover for each window's remaining quota and reset time, click for a dashboard with gauges, turn and session statistics, every configured seat and balance, /usage for a report. Falls back to turns, steps and tok/s when the provider has no quota API. Supports team plans and several keys. Install the companion zcode-usage-tokens for the token chip. Requires ZCode 3.18.2+.",
       "description_i18n": {
         "en": "Shows the remaining GLM Coding Plan quota of the current seat at the bottom of the ZCode Desktop composer (🟢5h 62% 🟢wk 91%); hover for each window's remaining quota and reset time, click for a dashboard with gauges, turn and session statistics, every configured seat and balance, /usage for a report. Falls back to turns, steps and tok/s when the provider has no quota API. Supports team plans and several keys. Install the companion zcode-usage-tokens for the token chip. Requires ZCode 3.18.2+.",

@@ -307,8 +307,7 @@ test("the suggestion line is the first thing the hover card gives up when space 
 
 test("the hover card never exceeds 200 characters and always has three lines", () => {
   const long = {
-    quotas: [{ ok: true, label: "GLM Coding Plan", display: { zh: "周余8%", en: "wk 8% left" }, stale: true,
-      detail: {
+    quotas: [{ ok: true, label: "GLM Coding Plan", display: { zh: "周余8%", en: "wk 8% left" }, stale: true,      detail: {
         zh: "5小时窗口 剩余90%（2 小时 13 分钟后重置）· 本周窗口 剩余15%（3 天 2 小时后重置）· 月度窗口 剩余60%（12 天后重置）· 额外说明文字用于测试".repeat(4),
         en: "5-hour window 90% left (resets in 2h 13m) · weekly window 15% left (resets in 3d 2h) · monthly window 60% left · extra text for testing".repeat(4),
       } }],
@@ -326,6 +325,46 @@ test("the hover card never exceeds 200 characters and always has three lines", (
   const legendOnly = sessionTooltipText({ quotas: long.quotas, quotaNote: null }, zh);
   assert.match(legendOnly, /剩余90%/);
   assert.equal(legendOnly.split("\n").length, 3);
+});
+
+test("the hover card adds a line when a newer version was published", () => {
+  const updateTo = { version: "1.2.0" };
+  assert.equal(sessionTooltipText({ ...sessionView, updateTo }, zh), "5小时 剩余62% · 本周 剩余91%\n↑ 有新版本 1.2.0：在 设置 → 插件 里更新\n\n点击打开用量面板 →");
+  assert.equal(sessionTooltipText({ ...sessionView, updateTo }, en), "5-hour 62% left · weekly 91% left\n↑ Version 1.2.0 available: update under Settings → Plugins\n\nOpen usage dashboard →");
+  // 没有新版本、或信息不完整时不加这一行
+  for (const none of [null, undefined, {}, { version: "" }]) {
+    assert.equal(sessionTooltipText({ ...sessionView, updateTo: none }, zh), sessionTooltipText(sessionView, zh));
+  }
+});
+
+test("with both a switch suggestion and an update, the card shows both, suggestion first", () => {
+  const view = { ...sessionView, switchTo, updateTo: { version: "1.2.0" } };
+  assert.equal(sessionTooltipText(view, zh), [
+    "5小时 剩余62% · 本周 剩余91%", "↷ 建议换到 BigModel Coding Plan（5h 剩余 80%）", "↑ 有新版本 1.2.0：在 设置 → 插件 里更新", "", "点击打开用量面板 →",
+  ].join("\n"));
+});
+
+test("when space runs out the update line goes first, then the suggestion", () => {
+  // 额度行长到放不下两行可选（中英文都超过 200），但放得下一行：留下更要紧的「建议换席位」，去掉「有新版本」
+  // （「很长的说明」6 个字：重复 25 次额度行约 150 字符，加两行可选约 30 字符和引导行，中文刚好超过 200）
+  const detail = { zh: "5小时 剩余62% · 本周 剩余91% · " + "很长的说明".repeat(25), en: "5-hour 62% left · weekly 91% left · " + "long note ".repeat(9) };
+  const view = { ...sessionView, quotas: [{ ...sessionView.quotas[0], detail }], switchTo, updateTo: { version: "1.2.0" } };
+  for (const copy of [zh, en]) {
+    const text = sessionTooltipText(view, copy);
+    assert.ok(text.length <= TOOLTIP_MAX, String(text.length));
+    assert.match(text, /↷/, text);
+    assert.doesNotMatch(text, /↑/, text);
+    assert.ok(text.endsWith(`\n\n${copy.open}`));
+  }
+  // 再长一点：两行都放不下，只剩额度数字
+  const longer = { ...view, quotas: [{ ...sessionView.quotas[0], detail: { zh: detail.zh.repeat(2), en: detail.en.repeat(2) } }] };
+  for (const copy of [zh, en]) {
+    const text = sessionTooltipText(longer, copy);
+    assert.ok(text.length <= TOOLTIP_MAX, String(text.length));
+    assert.doesNotMatch(text, /↷|↑/, text);
+    assert.equal(text.split("\n").length, 3, text);
+    assert.match(text, /剩余62%|62% left/);
+  }
 });
 
 test("the token card shows turn and session tokens with the session total", () => {
