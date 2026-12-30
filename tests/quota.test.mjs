@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
-import { createQuotaService, seatToSwitchTo, SWITCH_LOW, SWITCH_MARGIN } from "../plugins/zcode-usage-meter/scripts/quota.mjs";
+import { createQuotaService, seatToSwitchTo, unlistedProviders, SWITCH_LOW, SWITCH_MARGIN } from "../plugins/zcode-usage-meter/scripts/quota.mjs";
 
 const URLS = {
   "deepseek": "https://api.deepseek.com/user/balance",
   "glm-plan": "https://open.bigmodel.cn/api/monitor/usage/quota/limit",
   "opencode-go": "https://opencode.ai/zen/go/v1/usage",
+  "magpie": "http://127.0.0.1:3425/v1/magpie/quotas/cards",
+  "aliyun": "https://business.aliyuncs.com/",
 };
 const json = (payload, status = 200) => () => new Response(JSON.stringify(payload), { status, headers: { "content-type": "application/json" } });
 const balances = (total) => json({ balance_infos: [{ currency: "CNY", total_balance: total, granted_balance: "0.00", topped_up_balance: total }] });
@@ -380,4 +382,185 @@ test("the account behind the current provider picks the regional endpoint", asyn
   assert.equal(h.calls[0].url, "https://api.z.ai/api/monitor/usage/quota/limit");
   await h.service.refresh(["glm-plan"], { providerId: "account:bigmodel-individual-coding-plan" });
   assert.equal(h.calls.length, 1);
+});
+
+// ── 阿里云百炼：凭证是一对 AccessKey，只认插件设置 ──
+test("a paired credential lives in the settings only; the model key of the provider rule never becomes an instance", async () => {
+  const bailian = { providerId: "qwen-alibaba-model-studio-cn", templateId: "qwen-alibaba-model-studio-cn", providerName: "百炼", apiKey: "model-key", baseUrl: "https://dashscope.aliyuncs.com/apps/anthropic" };
+  const rules = new Map([[bailian.providerId, bailian]]);
+  const ok = json({ Code: "200", Success: true, Data: { AvailableAmount: "88.50", AvailableCashAmount: "88.50", CreditAmount: "0.00", Currency: "CNY" } });
+  const h = harness();
+  h.respond("aliyun", ok);
+  // ZCode 里只有百炼的模型 Key：不建实例、不发请求
+  h.service.configure({ values: {}, rules });
+  assert.deepEqual(h.service.withKeys(), []);
+  const [noKey] = await h.service.refresh(["aliyun"], { providerId: bailian.providerId });
+  assert.deepEqual([noKey.source, noKey.ok, noKey.error], ["aliyun", false, "no-key"]);
+  assert.equal(h.calls.length, 0);
+  // 只填了一半 AccessKey：同样不行
+  h.service.configure({ values: { aliyunAccessKeyId: "LTAI_example" }, rules });
+  assert.deepEqual(h.service.withKeys(), []);
+  await h.service.refresh(["aliyun"], { providerId: bailian.providerId });
+  assert.equal(h.calls.length, 0);
+  // 填全了：一个实例，id 就是来源本身，key 是 AccessKey ID；请求里只有 ID 与签名
+  h.service.configure({ values: { aliyunAccessKeyId: "LTAI_example", aliyunAccessKeySecret: "secret-example" }, rules });
+  assert.deepEqual(h.service.withKeys(), ["aliyun"]);
+  const [result] = await h.service.refresh(["aliyun"], { providerId: bailian.providerId });
+  assert.deepEqual([result.ok, result.source, result.label, result.display.zh], [true, "aliyun", "阿里云百炼", "¥88.50"]);
+  // 四个请求：先余额，再并行查代金券、今日账单、本月总览；都不带 Authorization 头，地址里只有 AccessKey ID 与签名
+  assert.deepEqual(h.calls.map((call) => new URL(call.url).searchParams.get("Action")), ["QueryAccountBalance", "QueryCashCoupons", "QueryInstanceBill", "QueryBillOverview"]);
+  assert.ok(h.calls.every((call) => call.url.startsWith("https://business.aliyuncs.com/?AccessKeyId=LTAI_example")), h.calls[0].url);
+  assert.ok(h.calls.every((call) => call.init.headers === undefined && !call.url.includes("secret-example") && !call.url.includes("model-key")));
+  // 会话就在百炼上：current 找到这条结果
+  assert.equal(h.service.current(bailian.providerId), result);
+  assert.equal(h.service.sourceFor(bailian.providerId).id, "aliyun");
+  // 结果、缓存里都没有 Secret
+  assert.ok(!JSON.stringify([...h.cache.values()]).includes("secret-example"));
+});
+
+test("an error code the provider names (Alibaba's Code) is kept instead of being folded into network", async () => {
+  const pair = { aliyunAccessKeyId: "LTAI_example", aliyunAccessKeySecret: "secret-example" };
+  const denied = harness();
+  denied.service.configure({ values: pair, rules: new Map() });
+  denied.respond("aliyun", json({ Code: "NoPermission", Message: "You are not authorized to perform this action.", RequestId: "r" }, 403));
+  const [failed] = await denied.service.refresh(["aliyun"]);
+  assert.deepEqual([failed.ok, failed.error, failed.message], [false, "NoPermission", undefined]);
+  assert.ok(!JSON.stringify(failed).includes("secret-example"));
+  // Code 不是干净的标识符：不放行，按状态码
+  denied.respond("aliyun", json({ Code: "<b>oops</b>" }, 500));
+  denied.advance(60_001);
+  assert.equal((await denied.service.refresh(["aliyun"]))[0].error, "http-500");
+  // 网络层面的失败照旧归类
+  denied.respond("aliyun", () => { throw new TypeError("fetch failed"); });
+  denied.advance(60_001);
+  assert.equal((await denied.service.refresh(["aliyun"]))[0].error, "network");
+});
+
+// ── 来源诊断 ──
+test("unlistedProviders names the configured providers that have no card, and why", () => {
+  const h = harness();
+  const rule = (providerId, extra) => ({ providerId, templateId: null, providerName: null, apiKey: null, keyState: "none", baseUrl: null, ...extra });
+  const rules = new Map([
+    ["seat-a", rule("seat-a", { templateId: "zhipu-glm", providerName: "Seat A", apiKey: "rule-a", keyState: "plain" })],
+    ["seat-b", rule("seat-b", { templateId: "zhipu-glm", providerName: "Seat B" })],
+    ["seat-c", rule("seat-c", { templateId: "zhipu-glm", keyState: "encrypted" })],
+    ["my-gateway", rule("my-gateway", { providerName: "my-gateway", apiKey: "local", keyState: "plain", baseUrl: "http://127.0.0.1:8080" })],
+    // magpie 是认得的来源（它有读上游额度的接口）：不列，哪怕没配 key
+    ["magpie", rule("magpie", { providerName: "magpie", apiKey: "", keyState: "none", baseUrl: "http://127.0.0.1:3425" })],
+    ["kimi", rule("kimi", { templateId: "kimi", providerName: "Kimi", apiKey: "k", keyState: "plain", baseUrl: "https://api.moonshot.cn/v1" })],
+    ["bailian", rule("qwen-alibaba-model-studio-cn", { templateId: "qwen-alibaba-model-studio-cn", providerName: "百炼", apiKey: "model-key", keyState: "plain", baseUrl: "https://dashscope.aliyuncs.com/apps/anthropic" })],
+  ]);
+  h.service.configure({ values: {}, rules });
+  // 配了明文 Key 的 Seat A 有卡片，不列；其余各写原因。当前会话正在用的标出来；本地地址上的当成网关
+  assert.deepEqual(unlistedProviders(rules, h.service, { current: "my-gateway" }), [
+    { providerId: "seat-b", name: "Seat B", current: false, reason: "no-key", source: "glm-plan" },
+    { providerId: "seat-c", name: "seat-c", current: false, reason: "encrypted-key", source: "glm-plan" },
+    { providerId: "my-gateway", name: "my-gateway", current: true, reason: "local-gateway", host: "127.0.0.1" },
+    { providerId: "kimi", name: "Kimi", current: false, reason: "no-source", host: "api.moonshot.cn" },
+    { providerId: "qwen-alibaba-model-studio-cn", name: "百炼", current: false, reason: "needs-access-key", source: "aliyun" },
+  ]);
+  // 规则对象没带 keyState 字段（手工构造的规则）：没有 Key 就当作没配
+  const legacy = new Map([["seat-x", { providerId: "seat-x", templateId: "zhipu-glm", providerName: "X", apiKey: null, baseUrl: null }]]);
+  assert.deepEqual(unlistedProviders(legacy, h.service).map((item) => item.reason), ["no-key"]);
+  // 填了 AccessKey 之后百炼有了卡片，不再列
+  h.service.configure({ values: { aliyunAccessKeyId: "LTAI_example", aliyunAccessKeySecret: "secret-example" }, rules });
+  assert.ok(!unlistedProviders(rules, h.service).some((item) => item.providerId === "qwen-alibaba-model-studio-cn"));
+  assert.deepEqual(unlistedProviders(new Map(), h.service), []);
+  assert.deepEqual(unlistedProviders(null, h.service), []);
+  assert.deepEqual(unlistedProviders(undefined, { withKeys: () => [] }), []);
+});
+
+// ── 多账号来源（magpie 网关）──
+// 一次响应的形状（2026-12-25 实测），账号名换成占位。used / remaining 是百分比，amount / limit 是已用量 / 总量。
+const magpieList = () => ({ object: "list", data: [
+  { provider: "workbuddy", name: "WorkBuddy", plan: "Free plan", user: "A", readAt: "2026-12-25T00:29:37Z", lastServedAt: "2026-12-23T08:28:11Z", windows: [
+    { name: "Credits", used: 100, remaining: 0, resetsAt: "2026-12-31T15:59:59Z", amount: 500, limit: 500, unit: "credits", aside: true },
+    { name: "Total credits", used: 96.5, remaining: 3.5, resetsAt: "2026-12-31T15:59:59Z", amount: 3185, limit: 3300, unit: "credits" },
+  ] },
+  { provider: "workbuddy", name: "WorkBuddy", plan: "Free plan", user: "B", readAt: "2026-12-25T00:29:37Z", lastServedAt: "2026-12-19T08:16:15Z", windows: [
+    { name: "Total credits", used: 40, remaining: 60, resetsAt: "2026-12-31T15:59:59Z", amount: 1320, limit: 3300, unit: "credits" },
+  ] },
+  { provider: "trae-cn", name: "Trae CN", plan: "Credits", user: "T", windows: [{ name: "Credits", used: 52.78, remaining: 47.22, amount: 1161.21, limit: 2200, unit: "credits" }] },
+  { provider: "zcode", name: "ZCode", plan: "ZCODE GLOBAL BUILD", user: "ZCode", windows: [], error: "this account has no GLM Coding Plan" },
+  { provider: "opencode-zen-free", name: "OpenCode Zen Free", user: "Signed in", windows: [] },
+] });
+const magpieRule = (apiKey) => new Map([["magpie", { providerId: "magpie", templateId: null, providerName: "magpie", apiKey, keyState: apiKey ? "plain" : "none", baseUrl: "http://127.0.0.1:3425" }]]);
+const gatewayDown = () => { throw new TypeError("fetch failed"); };
+
+test("a multi-account gateway is one request that splits into one card per upstream account", async () => {
+  const h = harness();
+  h.service.configure({ values: {}, rules: magpieRule("caller") });
+  // 还没问过网关：只有种子实例
+  assert.deepEqual(h.service.withKeys(), ["magpie"]);
+  h.respond("magpie", json(magpieList()));
+  const first = await h.service.refresh(["magpie"]);
+  assert.equal(h.calls.length, 1);
+  assert.equal(h.calls[0].init.headers.Authorization, "Bearer caller");
+  assert.deepEqual(first.map((result) => [result.label, result.ok]), [["WorkBuddy · A", true], ["WorkBuddy · B", true], ["Trae CN · T", true], ["ZCode · ZCode", false]]);
+  assert.ok(first.every((result) => result.source.startsWith("magpie@")));
+  // 每个账号的结果带上所属上游与账号名（面板据此把同一上游的账号并进一张卡片）；读不出的账号（ZCode）也带
+  assert.deepEqual(first.map((result) => [result.upstream, result.account]), [
+    [{ id: "workbuddy", label: "WorkBuddy" }, "A"], [{ id: "workbuddy", label: "WorkBuddy" }, "B"], [{ id: "trae-cn", label: "Trae CN" }, "T"], [{ id: "zcode", label: "ZCode" }, "ZCode"],
+  ]);
+  // 种子自己不出结果（它只是那一次请求）；opencode-zen-free 既没有窗口也没有原因，不给卡片
+  assert.deepEqual(h.service.all().map((result) => result.label), ["WorkBuddy · A", "WorkBuddy · B", "Trae CN · T", "ZCode · ZCode"]);
+  assert.equal(h.service.withKeys().length, 5);
+  // TTL 内再刷新：不发请求，成功的结果对象还是原来那份
+  const again = await h.service.refresh(["magpie"]);
+  assert.equal(h.calls.length, 1);
+  assert.ok(again[0] === first[0] && again[2] === first[2]);
+  // 当前账号：按会话模型的前缀认上游；同一个上游有多个账号时取网关最近用过的（lastServedAt 最新）；
+  // 模型没有可识别的前缀时在全部账号里取最近用过的
+  assert.equal(h.service.current("magpie", { modelId: "workbuddy/glm-5.3" }).label, "WorkBuddy · A");
+  assert.equal(h.service.current("magpie", { modelId: "trae-cn/deepseek-v4.1-flash" }).label, "Trae CN · T");
+  assert.equal(h.service.current("magpie", { modelId: "some-plain-model" }).label, "WorkBuddy · A");
+  assert.equal(h.service.current("magpie").label, "WorkBuddy · A");
+  assert.equal(h.service.current("magpie", { modelId: "zcode/GLM-5.4" }).message, "this account has no GLM Coding Plan");
+  // 兄弟席位没有 ZCode 里的 providerId：「建议换席位」不会拿它们做候选（网关自己会换账号，用户在模型选择器里选不到）
+  assert.deepEqual(h.service.siblingsOf(first[0].source).map((sibling) => [sibling.label, sibling.providerId]), [["WorkBuddy · B", null], ["Trae CN · T", null], ["ZCode · ZCode", null]]);
+  assert.equal(h.service.sourceFor("magpie").id, "magpie");
+  // 账号 A 在网关里退出了、又登录了一个新账号：下一份响应里没有 A，卡片跟着消失；新账号自动出现
+  h.advance(61_000);
+  h.respond("magpie", json({ object: "list", data: [magpieList().data[1], { ...magpieList().data[1], user: "C" }] }));
+  const third = await h.service.refresh(["magpie"]);
+  assert.equal(h.calls.length, 2);
+  assert.deepEqual(third.map((result) => result.label), ["WorkBuddy · B", "WorkBuddy · C"]);
+  assert.deepEqual(h.service.withKeys(), ["magpie", first[1].source, third[1].source]);
+  assert.deepEqual([...h.cache.keys()].filter((id) => id.startsWith("magpie@")), [first[1].source, third[1].source]);
+  // 网关连不上：以前拿到过账号，卡片留着用旧值并标 stale，种子自己不出结果
+  h.advance(61_000);
+  h.respond("magpie", gatewayDown);
+  const stale = await h.service.refresh(["magpie"]);
+  assert.deepEqual(stale.map((result) => [result.ok, result.stale === true, result.label]), [[true, true, "WorkBuddy · B"], [true, true, "WorkBuddy · C"]]);
+  // 旧值也带着所属上游（并卡片不因为网关暂时连不上而散开）
+  assert.deepEqual(stale.map((result) => [result.upstream.id, result.account]), [["workbuddy", "B"], ["workbuddy", "C"]]);
+  assert.deepEqual(h.service.all().map((result) => result.label), ["WorkBuddy · B", "WorkBuddy · C"]);
+  // 网关回来了：换成新值，staleness 去掉
+  h.advance(61_000);
+  h.respond("magpie", json(magpieList()));
+  const back = await h.service.refresh(["magpie"]);
+  assert.deepEqual(back.map((result) => [result.label, result.stale === true]), [["WorkBuddy · A", false], ["WorkBuddy · B", false], ["Trae CN · T", false], ["ZCode · ZCode", false]]);
+});
+
+test("a gateway that is down from the start yields one failed card with its own reason; no key is fine on loopback; concurrent refreshes share one request", async () => {
+  const down = harness();
+  down.service.configure({ values: {}, rules: magpieRule("caller") });
+  down.respond("magpie", gatewayDown);
+  const [failed] = await down.service.refresh(["magpie"]);
+  assert.deepEqual([failed.ok, failed.source, failed.label, failed.error], [false, "magpie", "magpie", "gateway-unreachable"]);
+  assert.deepEqual(down.service.all().map((result) => result.error), ["gateway-unreachable"]);
+  assert.equal(down.service.current("magpie", { modelId: "workbuddy/glm-5.3" }).error, "gateway-unreachable");
+  // 没配网关 key 也照样建种子（本机的 magpie 在回环地址上不校验 key），请求里就不带 Authorization
+  const keyless = harness();
+  keyless.service.configure({ values: {}, rules: magpieRule(null) });
+  assert.deepEqual(keyless.service.withKeys(), ["magpie"]);
+  keyless.respond("magpie", json(magpieList()));
+  const results = await keyless.service.refresh(["magpie"]);
+  assert.deepEqual([results.length, keyless.calls[0].init.headers.Authorization], [4, undefined]);
+  // 并发刷新同一个来源：共用种子那一次请求
+  const both = harness();
+  both.service.configure({ values: {}, rules: magpieRule("caller") });
+  both.respond("magpie", json(magpieList()));
+  const [one, two] = await Promise.all([both.service.refresh(["magpie"]), both.service.refresh(["magpie"])]);
+  assert.deepEqual([both.calls.length, one.length, two.length], [1, 4, 4]);
 });

@@ -22,7 +22,10 @@ export const percentLeft = (window) => Math.round(window.percentRemaining * 100)
 export const tightest = (windows) => windows.reduce((best, window) => (window.percentUsed > best.percentUsed ? window : best));
 
 // 剩余比例优先用「剩余 / 总量」，缺数字时回落到 100 − 已用百分比。
-export function quotaWindow(label, { percentUsed, remaining, total, resetAt }) {
+// unit：remaining / total 的单位（如 credits），面板把它写在积分数后面；没给就是不写。
+// stock：这个窗口是「积分存量」——不会按周期重置的额度（如 WorkBuddy 的加量积分），用一点少一点。
+// 存量的百分比没有意义（总量是几个规则不同的池子加起来的），胶囊和面板以数量为主，不画百分比圆环。
+export function quotaWindow(label, { percentUsed, remaining, total, resetAt, unit, stock }) {
   const hasNumbers = remaining != null && total != null && total > 0;
   return {
     label: { zh: label.zh, en: label.en },
@@ -32,6 +35,8 @@ export function quotaWindow(label, { percentUsed, remaining, total, resetAt }) {
     remaining: remaining ?? null,
     total: total ?? null,
     resetAt: resetAt ?? null,
+    unit: typeof unit === "string" && unit ? unit : null,
+    stock: stock === true,
   };
 }
 

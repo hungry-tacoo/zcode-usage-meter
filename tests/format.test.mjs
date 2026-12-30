@@ -3,7 +3,8 @@ import { test } from "node:test";
 import {
   STATUS_MAX, STATUS_PX, TOOLTIP_MAX, CHIP_PX, pickCopy, compact, formatRate, formatDuration, formatPercent, sparkBars,
   textWidth, chipWidth, levelDot, quotaStatusText, sessionStatusText, tokenStatusText, sessionTooltipText, tokenTooltipText, sessionScope,
-  subagentStatusText, subagentTooltipText,
+  subagentStatusText, subagentTooltipText, shortDuration, failureText,
+  balanceStatusText, balanceAmount, balanceLevel, isGlmPeak,
 } from "../plugins/zcode-usage-meter/scripts/format.mjs";
 
 const zh = pickCopy("zh-CN");
@@ -248,6 +249,183 @@ test("no percentages make a quota chip exceed the budget, whatever the window na
   assert.equal(quotaStatusText({ windows: [window("SOME_VERY_LONG_WINDOW_NAME", 0.15, 1), window("周", 0.9, 2)] }, zh), "🟠15%");
 });
 
+test("a switch suggestion is written into the chip itself, so it shows without hovering", () => {
+  const low = [window("5h", 0.12, 2000), window("周", 0.9, 10000)];
+  // 只留卡住人的那个窗口，后面接「换到 席位名」——用文字而不是箭头符号（↷ 没人看得懂）；周窗口让位（悬停卡片里仍然有）
+  assert.equal(quotaStatusText({ windows: low, switchTo: { label: "团队" } }, zh), "🟠5h 12% 换到团队");
+  assert.equal(quotaStatusText({ windows: low, switchTo: { label: "Team B" } }, en), "🟠5h 12% → Team B");
+  // 卡住的是周窗口时带的就是周窗口
+  assert.equal(quotaStatusText({ windows: [window("5h", 0.8, 2000), window("周", 0.1, 10000)], switchTo: { label: "团队" } }, zh), "🟠周 10% 换到团队");
+  // 席位名长：「换到 X」放不下，让出窗口名、改用更短的「换 X」（英文还是箭头），名字先逐个词往后截
+  const long = { label: "BigModel Coding Plan 2" };
+  assert.equal(quotaStatusText({ windows: low, switchTo: long }, zh), "🟠12% 换 BigModel…");
+  assert.equal(quotaStatusText({ windows: low, switchTo: long }, en), "🟠12% → BigModel…");
+  // 紧凑写法（界面字号调大）下连截短的名字也放不下：只剩「换席位」，窗口名回来
+  assert.equal(quotaStatusText({ windows: low, switchTo: long, compact: true }, zh), "🟠5h 12% 换席位");
+  assert.equal(quotaStatusText({ windows: low, switchTo: long, compact: true }, en), "🟠5h 12% →");
+  // 不带空格的长席位名截到 4 个字（「换到」放不下，用「换」）
+  assert.equal(quotaStatusText({ windows: low, switchTo: { label: "团队编程套餐二号" } }, zh), "🟠12% 换团队编程…");
+  // 席位名缺失、或没有建议：退回普通的额度写法
+  assert.equal(quotaStatusText({ windows: low, switchTo: {} }, zh), "🟠5h 12% 🟢周 90%");
+  assert.equal(quotaStatusText({ windows: low, switchTo: null }, zh), "🟠5h 12% 🟢周 90%");
+  assert.equal(quotaStatusText({ windows: low }, zh), "🟠5h 12% 🟢周 90%");
+  // 窗口名再长也不会超出宽度预算
+  for (const compact of [false, true]) {
+    const text = quotaStatusText({ windows: [window("SOME_VERY_LONG_WINDOW_NAME", 0.1, 1), window("周", 0.9, 2)], switchTo: long, compact }, zh);
+    assert.ok(chipWidth(text) <= (compact ? CHIP_PX * 12 / 13 : CHIP_PX), text);
+    assert.match(text, /换到|换 |换席位/);
+  }
+});
+
+test("the one-minute chip messages fit the status budget in both languages", () => {
+  // 发现新版本 / 更新完成时，胶囊的文字短暂换成这两句（之后恢复额度）
+  for (const [copy, update, updated] of [[zh, "↑ 新版本 1.2.0", "已更新 重启生效"], [en, "↑ Update 1.2.0", "Updated · restart"]]) {
+    assert.equal(copy.updateChip("1.2.0"), update);
+    assert.equal(copy.updatedChip(), updated);
+    for (const text of [update, updated]) {
+      assert.ok(text.length <= STATUS_MAX, text);
+      assert.ok(textWidth(text) <= STATUS_PX, `${text} (${textWidth(text)}px)`);
+    }
+  }
+});
+
+test("shortDuration is compact, zero-pads minutes and marks under a minute", () => {
+  assert.deepEqual([30_000, 60_000, 42 * 60_000, 65 * 60_000, 27 * 3_600_000, 48 * 3_600_000, NaN, -1].map((ms) => shortDuration(ms)), ["<1m", "1m", "42m", "1h05m", "1d3h", "2d", null, null]);
+  // gap 是天数与小时之间的间隔（悬停卡片里留空格，胶囊里不留）
+  assert.equal(shortDuration(27 * 3_600_000, " "), "1d 3h");
+  assert.equal(shortDuration(48 * 3_600_000, " "), "2d");
+});
+
+test("credits that never reset are shown as a number of credits, with no coloured dot and no percentage", () => {
+  const total = 3_600_000;
+  const stock = (remaining, limit) => ({ ...window("总积分", 0.5, limit), label: { zh: "总积分", en: "Total credits" }, short: { zh: "总积分", en: "Total c…" }, remaining, total: limit, resetAt: null, unit: "credits", stock: true });
+  // 「百分之几」对存量没有意义（总量是把规则不同的池子加起来的）：胶囊写数量，不带彩点
+  assert.equal(quotaStatusText({ windows: [stock(326.79, 3100)], now: total }, zh), "326.79 积分");
+  assert.equal(quotaStatusText({ windows: [stock(326.79, 3100)], now: total }, en), "326.79 credits");
+  assert.equal(quotaStatusText({ windows: [stock(0, 3100)], now: total }, zh), "0 积分");
+  assert.equal(quotaStatusText({ windows: [stock(150000, 300000)], now: total }, zh), "150,000 积分");
+  // 数量再长也不超出预算：放不下「 积分」两个字的写法时只留数字
+  const huge = quotaStatusText({ windows: [stock(12345678.9, 99999999)], now: total }, en);
+  assert.ok(chipWidth(huge) <= CHIP_PX && huge.length <= STATUS_MAX, huge);
+  assert.doesNotMatch(huge, /%|\p{Extended_Pictographic}/u);
+  // 周期额度不受影响：照旧带彩点和百分比
+  assert.equal(quotaStatusText({ windows: [window("5h", 0.62, 2000)], now: total }, zh), "🟢5h 62%");
+  // 存量没有数量（网关没给 amount / limit）：说不出数量，退回百分比
+  const bare = { ...window("总积分", 0.5, 3100), stock: true, remaining: null };
+  assert.equal(quotaStatusText({ windows: [bare], now: total }, zh), "🟢总积分 50%");
+});
+
+test("the chip carries the time until reset once the tightest window is at or below 20%", () => {
+  const now = 1_000_000_000_000, MIN = 60_000, HOUR = 3_600_000;
+  const timed = (name, en, short, shortEn, left, total, resetAt) => ({ ...window(name, left, total), label: { ...window(name, left, total).label, en }, short: { zh: short, en: shortEn }, resetAt });
+  const five = (left, inMs) => timed("5h", "5-hour", "5h", "5h", left, 2000, inMs == null ? null : now + inMs);
+  const week = (left, inMs) => timed("周", "weekly", "周", "wk", left, 10000, inMs == null ? null : now + inMs);
+  const chip = (windows, extra = {}, copy = zh) => quotaStatusText({ windows, now, ...extra }, copy);
+  // 5h 见底、42 分钟后重置：带上倒计时。一个窗口用完，这个席位就整个用不了（两个上限同时生效），
+  // 所以只留用完的那个窗口，不再并排带上周窗口——并排显示「5h 0% 🔴周 3%」会让人以为周窗口的额度还能用
+  assert.equal(chip([five(0, 42 * MIN), week(0.03, 48 * HOUR)]), "🔴5h 0% ↻42m");
+  assert.equal(chip([five(0, 42 * MIN), week(0.09, 48 * HOUR)]), "🔴5h 0% ↻42m");
+  assert.equal(chip([five(0, 42 * MIN), week(0.9, 48 * HOUR)]), "🔴5h 0% ↻42m");
+  assert.equal(chip([five(0.12, 35 * MIN), week(0.9, 48 * HOUR)]), "🟠5h 12% ↻35m");
+  assert.equal(chip([five(0.2, 1 * HOUR + 5 * MIN)]), "🟠5h 20% ↻1h05m");
+  // 余量还多（>20%）时不带倒计时，胶囊和以前一样
+  assert.equal(chip([five(0.21, 42 * MIN), week(0.9, 48 * HOUR)]), "🟢5h 21% 🟢周 90%");
+  // 卡住的是周窗口、20 小时后重置：倒计时挂在周窗口上；要 5 天后才重置的不带（不值得为它挤掉 5h 窗口），胶囊回到普通写法
+  assert.equal(chip([five(0.8, 3 * HOUR), week(0.03, 20 * HOUR)]), "🔴周 3%↻20h 🟢80%");
+  assert.equal(chip([five(0.8, 3 * HOUR), week(0.03, 51 * HOUR)]), "🟢5h 80% 🔴周 3%");
+  assert.equal(chip([five(0.8, 3 * HOUR), week(0.03, 24 * HOUR + MIN)]), "🟢5h 80% 🔴周 3%");
+  // 本周额度用完（5 天后重置）、5 小时窗口是满的：只显示「🔴周 0%」，不并排显示「🟢5h 100%」；24 小时内重置的再带倒计时
+  assert.equal(chip([five(1, null), week(0, 5 * 24 * HOUR)]), "🔴周 0%");
+  assert.equal(chip([five(1, null), week(0, 4 * HOUR)]), "🔴周 0% ↻4h");
+  assert.equal(chip([five(1, null), week(0, 4 * HOUR)], {}, en), "🔴wk 0% ↻4h");
+  // 重置时间已过、或没有重置时间：不带
+  assert.equal(chip([five(0, -MIN), week(0.5, 48 * HOUR)]), "🔴5h 0%");
+  assert.equal(chip([five(0, null), week(0.5, null)]), "🔴5h 0%");
+  // 有换席位建议时建议优先，不再带倒计时
+  assert.equal(chip([five(0, 42 * MIN), week(0.03, 48 * HOUR)], { switchTo: { label: "团队" } }), "🔴5h 0% 换到团队");
+  assert.equal(chip([five(0, 5 * HOUR + 59 * MIN), week(0.03, 48 * HOUR)], {}, en), "🔴5h 0% ↻5h59m");
+  // 紧凑写法、各种百分比、各种倒计时长度下都不超预算（倒计时字形 ↻ 的宽度是实测值）
+  for (const compact of [false, true]) {
+    for (let step = 0; step <= 20; step++) {
+      for (const left of [5 * MIN, 59 * MIN, 1 * HOUR + 59 * MIN, 9 * HOUR + 59 * MIN, 6 * 23 * HOUR + 59 * MIN]) {
+        const text = chip([five(step / 100, left), week((20 - step) / 100 + 0.7, 6 * 23 * HOUR)], { compact });
+        assert.ok(chipWidth(text) <= (compact ? CHIP_PX * 12 / 13 : CHIP_PX), text);
+        // 24 小时内会重置才带倒计时；更久的不带
+        assert.equal(text.includes("↻"), left < 24 * HOUR, text);
+      }
+    }
+  }
+});
+
+test("failures are explained in plain words, with the code kept for debugging", () => {
+  const cases = [
+    ["http-401", "Key 无效或没有权限，到 ZCode 的 provider 设置里检查", "the key is invalid or not allowed; check the provider settings in ZCode"],
+    ["http-403", "Key 无效或没有权限，到 ZCode 的 provider 设置里检查", "the key is invalid or not allowed; check the provider settings in ZCode"],
+    ["http-429", "厂商限制了请求频率，稍等再看", "the vendor is rate-limiting requests; try again later"],
+    ["http-502", "厂商接口暂时出错，稍后再试", "the vendor's API has a temporary problem; try again later"],
+    ["timeout", "连接超时", "the request timed out"],
+    ["network", "网络不通，或本机代理拦住了请求", "no network, or a local proxy blocked the request"],
+    ["parse", "接口返回了认不出的数据，插件可能需要更新", "the API returned data the plugin cannot read; the plugin may need an update"],
+    ["InvalidAccessKeyId.NotFound", "AccessKey ID 或 Secret 不对，到 设置 → 插件 里检查", "the AccessKey ID or Secret is wrong; check it under Settings → Plugins"],
+    ["SignatureDoesNotMatch", "AccessKey ID 或 Secret 不对，到 设置 → 插件 里检查", "the AccessKey ID or Secret is wrong; check it under Settings → Plugins"],
+    ["NoPermission", "这个子账号没有只读费用中心权限（AliyunBSSReadOnlyAccess）", "this RAM user lacks read-only billing access (AliyunBSSReadOnlyAccess)"],
+    ["NotApplicable", "这个账号不允许子账号查询余额，只能不配这一项", "this account does not let a RAM user read the balance; leave this unconfigured"],
+    ["AuthSiteFail", "账号所属站点和接口端点不匹配（国际站账号暂不支持）", "the account's site does not match the endpoint (international accounts are not supported yet)"],
+    ["gateway-unreachable", "本地网关没有响应：magpie 没有在运行，或网关地址变了", "the local gateway did not answer — magpie is not running, or its address changed"],
+  ];
+  for (const [code, zhHint, enHint] of cases) {
+    assert.equal(failureText(code, zh), `查询失败：${zhHint}（${code}）`, code);
+    assert.equal(failureText(code, en), `Lookup failed: ${enHint} (${code})`, code);
+  }
+  // 认不出的码：只说查询失败并保留原码；没有码：只说查询失败
+  assert.equal(failureText("weird-1", zh), "查询失败（weird-1）");
+  assert.equal(failureText("weird-1", en), "Lookup failed (weird-1)");
+  assert.equal(failureText("", zh), "查询失败");
+  assert.equal(failureText(null, en), "Lookup failed");
+});
+
+test("the hover card says when each window resets", () => {
+  const now = 1_000_000_000_000, MIN = 60_000, HOUR = 3_600_000;
+  const resets = (fiveAt, weekAt) => ({ ...sessionView, quotas: [{ ...sessionView.quotas[0], windows: [
+    { ...window("5h", 0.05, 2000), resetAt: fiveAt }, { ...window("周", 0.9, 10000), resetAt: weekAt }, { ...window("月", 0.5, 40000), resetAt: null },
+  ] }] });
+  const view = resets(now + 42 * MIN, now + 51 * HOUR);
+  assert.equal(sessionTooltipText(view, zh, { now }), "5小时 剩余62% · 本周 剩余91%\n↻ 重置 5h 42m 后 · 周 2d 3h 后\n\n点击打开用量面板 →");
+  assert.equal(sessionTooltipText(view, en, { now }), "5-hour 62% left · weekly 91% left\n↻ Resets 5h in 42m · wk in 2d 3h\n\nOpen usage dashboard →");
+  // 不到一分钟：写 <1m；重置时间已经过了的窗口不写
+  const soon = resets(now + 20_000, now - MIN);
+  assert.equal(sessionTooltipText(soon, zh, { now }), "5小时 剩余62% · 本周 剩余91%\n↻ 重置 5h <1m 后\n\n点击打开用量面板 →");
+  // 没有带重置时间的窗口（余额类来源、接口没给）：不加这一行
+  assert.equal(sessionTooltipText(sessionView, zh, { now }), sessionTooltipText(sessionView, zh));
+});
+
+test("the hover card lists the optional rows suggestion → reset → new version, and gives them up in reverse order when it does not fit", () => {
+  // 三行都在时：建议 → 重置 → 新版本
+  const everything = { ...sessionView, quotas: [{ ...sessionView.quotas[0], windows: [{ ...window("5h", 0.05, 2000), resetAt: 100 }] }], switchTo, updateTo: { version: "1.2.0" } };
+  assert.deepEqual(sessionTooltipText(everything, zh, { now: 0 }).split("\n").slice(1, 4), [
+    "建议换到 BigModel Coding Plan（5h 剩余 80%）", "↻ 重置 5h <1m 后", "↑ 有新版本 1.2.0：点开面板一键更新，或到 设置 → 插件",
+  ]);
+  // 放不下时让出的顺序：新版本 → 重置 → 建议（额度数字始终保留）。额度行每多 30 个字符就多挤掉一行
+  const detail = (times) => ({ zh: "5小时 剩余62% · 本周 剩余91% · " + "很长的说明".repeat(times), en: "5-hour 62% left · weekly 91% left · " + "long note ".repeat(times) });
+  const kept = (times) => {
+    const text = sessionTooltipText({ ...everything, quotas: [{ ...everything.quotas[0], detail: detail(times) }] }, zh, { now: 0 });
+    assert.ok(text.length <= TOOLTIP_MAX, String(text.length));
+    assert.match(text, /剩余62%/, text);
+    return text.split("\n").slice(1, -2);
+  };
+  const suggestion = "建议换到 BigModel Coding Plan（5h 剩余 80%）";
+  const reset = "↻ 重置 5h <1m 后";
+  const update = "↑ 有新版本 1.2.0：点开面板一键更新，或到 设置 → 插件";
+  assert.deepEqual(kept(13), [suggestion, reset, update]);
+  assert.deepEqual(kept(18), [suggestion, reset]);
+  assert.deepEqual(kept(23), [suggestion]);
+  for (const copy of [zh, en]) {
+    const text = sessionTooltipText({ ...everything, quotas: [{ ...everything.quotas[0], detail: { zh: detail(40).zh, en: detail(14).en } }] }, copy, { now: 0 });
+    assert.ok(text.length <= TOOLTIP_MAX, String(text.length));
+    assert.equal(text.split("\n").length, 3, text);
+  }
+});
+
 test("the hover card is one line of quota for the current seat, without the source name or turn figures", () => {
   assert.equal(sessionTooltipText(sessionView, zh), "5小时 剩余62% · 本周 剩余91%\n\n点击打开用量面板 →");
   assert.equal(sessionTooltipText(sessionView, en), "5-hour 62% left · weekly 91% left\n\nOpen usage dashboard →");
@@ -279,8 +457,8 @@ test("a quota result without detail falls back to its short text", () => {
 const switchTo = { source: "glm-plan@1a2b3c4d", label: "BigModel Coding Plan", window: { zh: "5h", en: "5h" }, percentRemaining: 0.804, resetAt: null };
 
 test("the hover card adds one line when another seat is worth switching to", () => {
-  assert.equal(sessionTooltipText({ ...sessionView, switchTo }, zh), "5小时 剩余62% · 本周 剩余91%\n↷ 建议换到 BigModel Coding Plan（5h 剩余 80%）\n\n点击打开用量面板 →");
-  assert.equal(sessionTooltipText({ ...sessionView, switchTo }, en), "5-hour 62% left · weekly 91% left\n↷ Switch to BigModel Coding Plan (5h 80% left)\n\nOpen usage dashboard →");
+  assert.equal(sessionTooltipText({ ...sessionView, switchTo }, zh), "5小时 剩余62% · 本周 剩余91%\n建议换到 BigModel Coding Plan（5h 剩余 80%）\n\n点击打开用量面板 →");
+  assert.equal(sessionTooltipText({ ...sessionView, switchTo }, en), "5-hour 62% left · weekly 91% left\nSwitch to BigModel Coding Plan (5h 80% left)\n\nOpen usage dashboard →");
   // 没有建议、或建议里没有席位名时不加这一行
   for (const none of [null, undefined, {}, { window: { zh: "5h" } }]) {
     assert.equal(sessionTooltipText({ ...sessionView, switchTo: none }, zh), sessionTooltipText(sessionView, zh));
@@ -293,7 +471,7 @@ test("the suggestion line is the first thing the hover card gives up when space 
   for (const copy of [zh, en]) {
     const withSuggestion = sessionTooltipText(long, copy);
     assert.ok(withSuggestion.length <= TOOLTIP_MAX, String(withSuggestion.length));
-    assert.doesNotMatch(withSuggestion, /↷/);
+    assert.doesNotMatch(withSuggestion, /建议换到|Switch to/);
     assert.equal(withSuggestion.split("\n").length, 3);
     assert.match(withSuggestion, /剩余62%|62% left/);
     assert.ok(withSuggestion.endsWith(`\n\n${copy.open}`));
@@ -301,7 +479,7 @@ test("the suggestion line is the first thing the hover card gives up when space 
   // 刚好放得下时建议行在
   const tight = { ...sessionView, quotas: [{ ...sessionView.quotas[0], detail: { zh: "5小时 剩余62% · 本周 剩余91% · " + "很长的说明".repeat(3), en: "5-hour 62% left · weekly 91% left · " + "long note ".repeat(3) } }], switchTo };
   const text = sessionTooltipText(tight, zh);
-  assert.match(text, /↷ 建议换到 BigModel Coding Plan/);
+  assert.match(text, /建议换到 BigModel Coding Plan/);
   assert.ok(text.length <= TOOLTIP_MAX);
 });
 
@@ -329,18 +507,32 @@ test("the hover card never exceeds 200 characters and always has three lines", (
 
 test("the hover card adds a line when a newer version was published", () => {
   const updateTo = { version: "1.2.0" };
-  assert.equal(sessionTooltipText({ ...sessionView, updateTo }, zh), "5小时 剩余62% · 本周 剩余91%\n↑ 有新版本 1.2.0：在 设置 → 插件 里更新\n\n点击打开用量面板 →");
-  assert.equal(sessionTooltipText({ ...sessionView, updateTo }, en), "5-hour 62% left · weekly 91% left\n↑ Version 1.2.0 available: update under Settings → Plugins\n\nOpen usage dashboard →");
+  assert.equal(sessionTooltipText({ ...sessionView, updateTo }, zh), "5小时 剩余62% · 本周 剩余91%\n↑ 有新版本 1.2.0：点开面板一键更新，或到 设置 → 插件\n\n点击打开用量面板 →");
+  assert.equal(sessionTooltipText({ ...sessionView, updateTo }, en), "5-hour 62% left · weekly 91% left\n↑ Version 1.2.0 available: update from the dashboard or Settings → Plugins\n\nOpen usage dashboard →");
   // 没有新版本、或信息不完整时不加这一行
   for (const none of [null, undefined, {}, { version: "" }]) {
     assert.equal(sessionTooltipText({ ...sessionView, updateTo: none }, zh), sessionTooltipText(sessionView, zh));
   }
 });
 
+test("after the dashboard's update button ran, the card asks for a restart instead of advertising the update", () => {
+  const updatedTo = { version: "1.2.0" };
+  assert.equal(sessionTooltipText({ ...sessionView, updatedTo }, zh), "5小时 剩余62% · 本周 剩余91%\n↑ 已更新到 1.2.0：重启 ZCode 后生效\n\n点击打开用量面板 →");
+  assert.equal(sessionTooltipText({ ...sessionView, updatedTo }, en), "5-hour 62% left · weekly 91% left\n↑ Updated to 1.2.0: restart ZCode to apply\n\nOpen usage dashboard →");
+  // 扩展端在更新成功后会把 updateTo 清掉、只留 updatedTo（见 extension.test.mjs）；这里确认「没有新版本待更新 + 已更新」时显示的是重启提示。
+  // 信息不完整时不加这一行
+  assert.equal(sessionTooltipText({ ...sessionView, updateTo: null, updatedTo }, zh), sessionTooltipText({ ...sessionView, updatedTo }, zh));
+  assert.equal(sessionTooltipText({ ...sessionView, updatedTo: {} }, zh), sessionTooltipText(sessionView, zh));
+  // 与建议并存时：建议在前
+  assert.equal(sessionTooltipText({ ...sessionView, switchTo, updatedTo }, zh), [
+    "5小时 剩余62% · 本周 剩余91%", "建议换到 BigModel Coding Plan（5h 剩余 80%）", "↑ 已更新到 1.2.0：重启 ZCode 后生效", "", "点击打开用量面板 →",
+  ].join("\n"));
+});
+
 test("with both a switch suggestion and an update, the card shows both, suggestion first", () => {
   const view = { ...sessionView, switchTo, updateTo: { version: "1.2.0" } };
   assert.equal(sessionTooltipText(view, zh), [
-    "5小时 剩余62% · 本周 剩余91%", "↷ 建议换到 BigModel Coding Plan（5h 剩余 80%）", "↑ 有新版本 1.2.0：在 设置 → 插件 里更新", "", "点击打开用量面板 →",
+    "5小时 剩余62% · 本周 剩余91%", "建议换到 BigModel Coding Plan（5h 剩余 80%）", "↑ 有新版本 1.2.0：点开面板一键更新，或到 设置 → 插件", "", "点击打开用量面板 →",
   ].join("\n"));
 });
 
@@ -352,7 +544,7 @@ test("when space runs out the update line goes first, then the suggestion", () =
   for (const copy of [zh, en]) {
     const text = sessionTooltipText(view, copy);
     assert.ok(text.length <= TOOLTIP_MAX, String(text.length));
-    assert.match(text, /↷/, text);
+    assert.match(text, /建议换到|Switch to/, text);
     assert.doesNotMatch(text, /↑/, text);
     assert.ok(text.endsWith(`\n\n${copy.open}`));
   }
@@ -361,7 +553,7 @@ test("when space runs out the update line goes first, then the suggestion", () =
   for (const copy of [zh, en]) {
     const text = sessionTooltipText(longer, copy);
     assert.ok(text.length <= TOOLTIP_MAX, String(text.length));
-    assert.doesNotMatch(text, /↷|↑/, text);
+    assert.doesNotMatch(text, /建议换到|Switch to|↑/, text);
     assert.equal(text.split("\n").length, 3, text);
     assert.match(text, /剩余62%|62% left/);
   }
@@ -489,4 +681,55 @@ test("the subagent chip and card hold the host limits at absurd values", () => {
   }
   // 三位数的个数配上万亿级的合计：带单位的写法刚好还放得下（实算 117.07px）
   assert.equal(subagentStatusText({ sessions: 128, totalTokens: 1.2e12 }, zh), "子代理 128 · 1.2T tok");
+});
+
+test("a balance chip writes the balance, with a dot only when it is low or empty, and always fits", () => {
+  assert.equal(balanceStatusText({ display: "¥0.61" }, zh), "¥0.61");
+  assert.equal(balanceStatusText({ display: "¥0.61", level: "low" }, zh), "🟠¥0.61");
+  assert.equal(balanceStatusText({ display: "¥0.00", level: "empty" }, zh), "🔴¥0.00");
+  assert.equal(balanceStatusText({ display: "Voucher ¥294.34", level: "low" }, en), "🟠Voucher ¥294.34");
+  assert.equal(balanceStatusText({ display: null }, zh), null);
+  // 放不下时先去掉「代金券 / Voucher」保住彩点（彩点比字样要紧）；再放不下才去掉彩点
+  assert.equal(balanceStatusText({ display: "Voucher ¥294,340.00", level: "low" }, en), "🟠¥294,340.00");
+  const long = `代金券 ¥${"9".repeat(14)}`;
+  const text = balanceStatusText({ display: long, level: "low" }, zh);
+  assert.ok(chipWidth(text) <= CHIP_PX && text.length <= STATUS_MAX, text);
+  assert.equal(text, `¥${"9".repeat(14)}`);
+  // 紧凑写法的预算更小：同样的文字先去掉字样
+  assert.equal(balanceStatusText({ display: "Voucher ¥294.34", level: "low", compact: true }, en), "🟠¥294.34");
+  for (const text of ["¥0.61", "🟠¥0.61", "🔴¥0.00", "🟠Voucher ¥294.34", "¥23.50"]) assert.ok(chipWidth(text) <= CHIP_PX && text.length <= STATUS_MAX, text);
+});
+
+test("the balance behind the big number is the voucher when there is one, and the level follows the user's line", () => {
+  // 百炼：现金 0 但有代金券——看的是代金券余额，不算用完
+  assert.equal(balanceAmount({ balance: { currency: "CNY", total: 0, voucher: 269.07 } }), 269.07);
+  assert.equal(balanceAmount({ balance: { currency: "CNY", total: 12.5 } }), 12.5);
+  assert.equal(balanceAmount({ balance: { total: "x" } }), null);
+  assert.equal(balanceAmount({}), null);
+  assert.equal(balanceAmount(null), null);
+  // 0 永远是 empty；提醒线以内的才是 low；线不大于 0 或不是数字 = 不设（宿主可能把设置给成文字，扩展端先转成数字再进来）
+  assert.equal(balanceLevel(0, 5), "empty");
+  assert.equal(balanceLevel(0.61, 5), "low");
+  assert.equal(balanceLevel(5, 5), "low");
+  assert.equal(balanceLevel(5.01, 5), null);
+  assert.equal(balanceLevel(0.61, 0), null);
+  assert.equal(balanceLevel(0.61, NaN), null);
+  assert.equal(balanceLevel(0.61, "5"), null);
+  assert.equal(balanceLevel(null, 5), null);
+});
+
+test("GLM peak hours are Mon–Fri 14:00–18:00 in Beijing time, whatever the machine's time zone", () => {
+  // 2026-12-30 是周三。北京时间 13:59 / 14:00 / 17:59 / 18:00
+  const at = (iso) => isGlmPeak(Date.parse(iso));
+  assert.equal(at("2026-12-30T05:59:59Z"), false);
+  assert.equal(at("2026-12-30T06:00:00Z"), true);
+  assert.equal(at("2026-12-30T09:59:59Z"), true);
+  assert.equal(at("2026-12-30T10:00:00Z"), false);
+  // 周末与周一早晨：非高峰；周日晚间（北京时间周一 14:00 之后）仍是高峰——按北京时间的星期算
+  assert.equal(at("2026-12-26T06:30:00Z"), false);
+  assert.equal(at("2026-12-27T06:30:00Z"), false);
+  assert.equal(at("2026-12-27T01:00:00Z"), false);
+  assert.equal(at("2026-12-28T06:30:00Z"), true);
+  assert.equal(at("2026-12-25T06:30:00Z"), true);
+  assert.equal(at("2026-12-25T10:30:00Z"), false);
 });

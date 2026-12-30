@@ -1,30 +1,33 @@
 // ZCode 用量与额度：输入框底栏的会话胶囊（当前席位的额度；没有额度时为「轮数 · 步数 · tok/s」）+ hover 卡片 + 面板。
 // 数据只读：本地 usage 库 + 各厂商额度接口；任何数据源失败都只降级显示，不影响客户端。
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+// 唯一会改动本机状态的动作是面板里的「更新」按钮：点了才调用 ZCode 自带的更新命令（见 scripts/self-update.mjs）。
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { defaultDbPath } from "./scripts/db.mjs";
 import { readSessionSnapshot } from "./scripts/stats.mjs";
-import { pickCopy, quotaStatusText, sessionStatusText, sessionTooltipText } from "./scripts/format.mjs";
+import { balanceAmount, balanceLevel, balanceStatusText, failureText, isGlmPeak, pickCopy, quotaStatusText, sessionStatusText, sessionTooltipText } from "./scripts/format.mjs";
 import { candidateProviderConfigPaths, findProviderConfig, loadProviderRules } from "./scripts/credentials.mjs";
-import { createQuotaService, seatToSwitchTo } from "./scripts/quota.mjs";
-import { createUpdateChecker, isPublishedInstall } from "./scripts/update-check.mjs";
+import { createQuotaService, seatToSwitchTo, unlistedProviders } from "./scripts/quota.mjs";
+import { createUpdateChecker, isPublishedInstall, marketplaceNameOf, PUBLISHED_PLUGIN } from "./scripts/update-check.mjs";
+import { createSelfUpdater } from "./scripts/self-update.mjs";
 
 const SLOT_ID = "usage";
 const VIEW_ID = "usage-dashboard";
 const COMMAND_ID = "open-usage-dashboard";
 const REFRESH_MS = 20_000;
-const SETTING_KEYS = new Set(["bigmodelApiKey", "deepseekApiKey", "opencodeGoApiKey", "dataRoot"]);
+const SETTING_KEYS = new Set(["bigmodelApiKey", "deepseekApiKey", "opencodeGoApiKey", "aliyunAccessKeyId", "aliyunAccessKeySecret", "dataRoot"]);
+const LOW_BALANCE_DEFAULT = 5; // 与 plugin.json 里 lowBalance 的 default 一致
 
 const notes = {
   zh: {
     noSource: "当前 provider 无额度接口",
     noKey: (label) => `${label} 未配置 Key`,
-    failed: (label, error) => `${label} 查询失败(${error})`,
+    noAccessKey: (label) => `${label} 未配置 AccessKey`,
   },
   en: {
     noSource: "No quota source for this provider",
     noKey: (label) => `${label} key not set`,
-    failed: (label, error) => `${label} unavailable (${error})`,
+    noAccessKey: (label) => `${label} AccessKey not set`,
   },
 };
 
@@ -62,8 +65,9 @@ async function currentLocale(ctx) {
   }
 }
 
-// options 只给测试用：{ home, fetch, firstUpdateCheckMs }。宿主只传 ctx，不传 options。
-export async function activate(ctx, { home, fetch: fetchImpl = globalThis.fetch, firstUpdateCheckMs = 15_000 } = {}) {
+// options 只给测试用：{ home, fetch, firstUpdateCheckMs, selfUpdater, now }。宿主只传 ctx，不传 options。
+// firstUpdateCheckMs 默认 5 秒：启动最忙的那一下过去就查，不用让用户等。
+export async function activate(ctx, { home, fetch: fetchImpl = globalThis.fetch, firstUpdateCheckMs = 5_000, selfUpdater: selfUpdaterImpl, now = Date.now } = {}) {
   // 扩展 API 1.4.0（含槽位）从 ZCode 3.18.2 起可用；更早的版本没有这些接口。
   let version;
   try {
@@ -89,7 +93,7 @@ export async function activate(ctx, { home, fetch: fetchImpl = globalThis.fetch,
   const dbPath = defaultDbPath();
   if (!existsSync(dbPath)) warnOnce("usage database", new Error("cannot open the ZCode usage database read-only"));
 
-  const quota = createQuotaService({ storage: fileStorage(join(ctx.extension.dataPath, "quota-cache.json")), log: (error) => warnOnce("quota cache", error) });
+  const quota = createQuotaService({ now, storage: fileStorage(join(ctx.extension.dataPath, "quota-cache.json")), log: (error) => warnOnce("quota cache", error) });
 
   // 隐藏的来源（面板显示偏好）：存在插件数据目录，不混进 Key 配置里；按来源实例 id 记（如 glm-plan@3f2a1b4c）。
   const hiddenFile = join(ctx.extension.dataPath, "hidden-sources.json");
@@ -111,15 +115,51 @@ export async function activate(ctx, { home, fetch: fetchImpl = globalThis.fetch,
   }
   const hiddenSources = new Set(readHidden());
   let values = {};
-  async function configure() {
+  let providerRules = new Map();
+  // ZCode 的 provider 配置（Key 都在里面）是在启动时读的。记下上次读到的文件时间戳和规则内容，每个刷新周期对一次：
+  // 文件变了就比较规则，Key（或地址、名字）真的变了才重新载入——这样在 ZCode 里换了 Key 不用重启插件。
+  // ZCode 自己也会时不时改写这个文件，所以不能只看修改时间。规则内容只在内存里比较，不写日志、不落盘。
+  let rulesStamp = null;
+  let rulesFingerprint = "";
+  let rulesLoaded = false; // 启动后的第一次读取只算「载入」，不算「变化」：不然刚启动就打开面板会提示 Key 变了
+  let rulesChangedAt = null; // 最近一次发现规则变化的时间，面板据此提示「已自动重新读取」
+  let settingsRevision = 0; // 插件自身的设置变过几次：变了就要重新配置额度来源
+  let appliedRevision = -1;
+  function readRules({ force = false } = {}) {
+    const dataRoot = typeof values.dataRoot === "string" && values.dataRoot.trim() ? values.dataRoot.trim() : undefined;
+    const path = findProviderConfig(candidateProviderConfigPaths({ dataRoot }));
+    let stamp = null;
+    try { const stat = statSync(path); stamp = `${stat.mtimeMs}:${stat.size}`; } catch {}
+    if (!force && stamp !== null && stamp === rulesStamp) return false;
+    const rules = loadProviderRules(path);
+    const fingerprint = JSON.stringify([...rules.values()].map((rule) => [rule.providerId, rule.providerName, rule.apiKey, rule.baseUrl]));
+    const initial = !rulesLoaded;
+    const changed = !initial && fingerprint !== rulesFingerprint;
+    rulesLoaded = true;
+    rulesStamp = stamp;
+    rulesFingerprint = fingerprint;
+    if (!initial && !changed) return false;
+    providerRules = rules;
+    return changed;
+  }
+  // 读取插件设置与 ZCode 的 provider 配置，需要时重新配置额度来源。返回这一轮 provider 规则有没有变化、现在有几个带 Key 的来源。
+  async function configure({ force = false } = {}) {
     try {
       values = (await ctx.settings?.get?.())?.values ?? {};
     } catch (error) {
       warnOnce("settings", error);
       values = {};
     }
-    const dataRoot = typeof values.dataRoot === "string" && values.dataRoot.trim() ? values.dataRoot.trim() : undefined;
-    quota.configure({ values, rules: loadProviderRules(findProviderConfig(candidateProviderConfigPaths({ dataRoot }))) });
+    const changed = readRules({ force });
+    if (changed || appliedRevision !== settingsRevision) {
+      appliedRevision = settingsRevision;
+      quota.configure({ values, rules: providerRules });
+    }
+    if (changed) {
+      rulesChangedAt = Date.now();
+      ctx.log.info(`Usage & Quota: provider config changed, reloaded ${providerRules.size} rules`);
+    }
+    return { changed, sources: quota.withKeys().length };
   }
 
   // 每个可见会话一份状态：当前 provider / 模型、事件带来的实时值、库内快照。
@@ -134,24 +174,36 @@ export async function activate(ctx, { home, fetch: fetchImpl = globalThis.fetch,
     return state;
   }
 
-  // 有新版本时提醒（不自动安装：安装走 ZCode 自己的「插件 → 更新」）。只对本项目 GitHub 市场装的用户查，
+  // 有新版本时提醒，并在面板里给一个「更新」按钮。只对本项目 GitHub 市场装的用户查，
   // 6 小时一次，没网或查不到就安静跳过。启动后过一会儿才查第一次（不拖慢启动，也不在启动最忙的时候抢网络）；
   // 之后每轮刷新额度时顺带调用（内部限频）。设置 checkForUpdates（默认开）关掉后完全不发这个请求。
-  // options 只给测试用（家目录、首次检查的延迟、fetch）；宿主调用时不传。
+  // 检查本身只读；安装只在用户点了面板按钮时发生，走 ZCode 自带的更新命令（self-update.mjs）。
   const updateChecker = createUpdateChecker({ rootPath: ctx.extension?.path, currentVersion: ctx.extension?.version, fetch: fetchImpl, home });
   let updateAvailable = null; // { version }：有新版本时非空
   let updateStarted = false; // 首次检查是否已经到点：到点之前刷新额度不触发检查
   let updateInFlight = null; // 进行中的检查：并发调用共用同一次，不各查各的
+  let updatedTo = null; // { version }：本次运行里点过面板的「更新」并成功；重启前一直提示重启，也不再检查更新
+  let updateRunning = false; // 面板的「更新」正在跑
   const updateErrorsLogged = new Set(); // 已经写进日志的失败原因（每种只写一次）
   const updateChecksEnabled = () => values.checkForUpdates !== false; // 没设过 = 开
+  // 胶囊上短暂换成一句话（发现新版本 / 更新完成），一分钟后恢复额度：不悬停、不开面板也能注意到。
+  // 每次运行里同一个版本只这样提示一次；有「建议换席位」时胶囊优先显示它。
+  const ANNOUNCE_MS = 60_000;
+  let announced = null; // { text, until }
+  let announcedVersion = null;
+  function announce(text) {
+    announced = { text, until: Date.now() + ANNOUNCE_MS };
+    const timer = setTimeout(() => { announced = null; rerenderAll(); }, ANNOUNCE_MS + 50);
+    timer.unref?.();
+  }
   function refreshUpdate() {
     // 用户关了开关：不联网，也把已经显示的提醒收掉（每次调用都走到这里，所以关掉开关后下一轮刷新就干净了）
     if (!updateChecksEnabled()) {
       if (updateAvailable) { updateAvailable = null; for (const sessionId of sessions.keys()) show(sessionId); }
       return Promise.resolve();
     }
-    // 本地运行 / 别人的 fork：不联网
-    if (!isPublishedInstall(ctx.extension?.path, { home })) return Promise.resolve();
+    // 本地运行 / 别人的 fork：不联网。已经更新过、只等重启：也不用再查（运行的还是旧版本号，再查只会又报一次）。
+    if (!isPublishedInstall(ctx.extension?.path, { home }) || updatedTo) return Promise.resolve();
     if (!updateStarted) return Promise.resolve();
     updateInFlight ??= (async () => {
       try {
@@ -167,12 +219,22 @@ export async function activate(ctx, { home, fetch: fetchImpl = globalThis.fetch,
           ctx.log.warn(`Usage & Quota: could not check for updates (${updateChecker.lastError}); update reminders stay off until a check succeeds`);
         }
       }
-      if (updateAvailable) for (const sessionId of sessions.keys()) show(sessionId);
+      if (updateAvailable) {
+        if (updateAvailable.version !== announcedVersion) {
+          announcedVersion = updateAvailable.version;
+          announce(copy.updateChip(updateAvailable.version));
+        }
+        for (const sessionId of sessions.keys()) show(sessionId);
+      }
     })().finally(() => { updateInFlight = null; });
     return updateInFlight;
   }
   const updateTimer = setTimeout(() => { updateStarted = true; guarded("update check", refreshUpdate()); }, firstUpdateCheckMs);
   updateTimer.unref?.();
+
+  // 面板里的「更新到 x.y.z」按钮：跑了 ZCode 自带的 `zcode.cjs plugins update`，与 设置 → 插件 里的更新是同一套逻辑。
+  const publishedMarket = marketplaceNameOf(ctx.extension?.path);
+  const selfUpdater = selfUpdaterImpl ?? createSelfUpdater({ pluginId: publishedMarket ? `${PUBLISHED_PLUGIN}@${publishedMarket}` : PUBLISHED_PLUGIN });
 
   // 各 provider 提供的模型（models.list）：判断「另一个席位能不能跑当前模型」用。一分钟拉一次，失败就当没有。
   let models = null;
@@ -197,14 +259,30 @@ export async function activate(ctx, { home, fetch: fetchImpl = globalThis.fetch,
     return seatToSwitchTo({ current, siblings: quota.siblingsOf(current.source), modelId: state.modelId, models });
   }
 
+  // 余额提醒线（用户设置 lowBalance，按来源自己的货币单位）：余额降到这个数以内时胶囊带 🟠、面板里变橙。没设（宿主不一定把 manifest 里的
+  // 默认值写进设置）或不是数字就是 5，与 manifest 的 default 一致；设成 0 = 不设。
+  const lowBalanceLine = () => {
+    const raw = values.lowBalance;
+    if (raw == null || String(raw).trim() === "") return LOW_BALANCE_DEFAULT;
+    const line = Number(raw);
+    return Number.isFinite(line) ? line : LOW_BALANCE_DEFAULT;
+  };
+
   // 后台刷新的任何失败都只记一次日志，绝不变成宿主里的未处理拒绝。
   const guarded = (subject, work) => Promise.resolve(work).catch((error) => warnOnce(subject, error));
 
   function quotaNote(state, result, provider) {
     if (!state?.providerId) return null;
-    if (!provider) return notes[copy.lang].noSource;
+    const note = notes[copy.lang];
+    if (!provider) return note.noSource;
     if (result && !result.ok) {
-      return result.error === "no-key" ? notes[copy.lang].noKey(provider.label) : notes[copy.lang].failed(provider.label, result.error);
+      if (result.error === "no-key") {
+        // 凭证成对的来源（阿里云的 AccessKey）缺的不是模型 Key：提示里说清楚要配的是 AccessKey
+        return provider.credentialKeys ? note.noAccessKey(provider.label) : note.noKey(provider.label);
+      }
+      // 来源自己给了一句话的（如 magpie 读不出某个账号的原因）：照它说的写
+      if (result.message) return `${result.label ?? provider.label} ${copy.failed}${copy.errColon}${result.message}`;
+      return `${provider.label} ${failureText(result.error, copy)}`;
     }
     return null;
   }
@@ -213,20 +291,29 @@ export async function activate(ctx, { home, fetch: fetchImpl = globalThis.fetch,
     const snapshot = state?.snapshot ?? null;
     const live = state?.live ?? null;
     const turn = snapshot?.turn ?? null;
-    const result = state?.providerId ? quota.current(state.providerId) : undefined;
+    const result = state?.providerId ? quota.current(state.providerId, { modelId: state.modelId }) : undefined;
     const rate = live?.rate ?? turn?.tps ?? null;
-    // 胶囊：有额度就显示当前席位的额度（界面字号调大的用户可在设置里改用紧凑写法）；没有额度结果时退回「轮数 · 步数 · 速率」。
-    const quotaText = result?.ok ? quotaStatusText({ windows: result.windows, compact: values.compactQuotaChip === true }, copy) : null;
+    const switchTo = result?.ok ? switchSuggestion(state) : null;
+    // 胶囊：有额度就显示当前席位的额度（界面字号调大的用户可在设置里改用紧凑写法），当前席位快用完且可换时把「换到 席位名」写进去；
+    // 没有换席位提示时，发现新版本 / 更新完成的一分钟里换成那一句话。没有额度结果时退回「轮数 · 步数 · 速率」。
+    // 余额类会话（DeepSeek、阿里云百炼）没有额度窗口：胶囊直接写余额，低于提醒线时带 🟠。
+    const compact = values.compactQuotaChip === true;
+    const quotaText = !result?.ok ? null
+      : result.kind === "balance"
+        ? balanceStatusText({ display: result.display?.[copy.lang] ?? result.display?.zh, level: balanceLevel(balanceAmount(result), lowBalanceLine()), compact }, copy)
+        : quotaStatusText({ windows: result.windows, compact, switchTo, now: now() }, copy);
+    const flash = !switchTo && announced && announced.until > Date.now() ? announced.text : null;
     return {
-      text: quotaText ?? sessionStatusText({ turns: snapshot?.turns.total ?? null, steps: snapshot?.session.requests ?? 0, rate }, copy),
-    // 悬停卡片只有额度一行：当前席位的额度与重置时间；没有额度结果时写原因。当前席位快用完且另一个席位可换时，加一行建议；
-    // 有新版本时再加一行提醒。
+      text: flash ?? quotaText ?? sessionStatusText({ turns: snapshot?.turns.total ?? null, steps: snapshot?.session.requests ?? 0, rate }, copy),
+    // 悬停卡片只有额度一行：当前席位的额度与重置时间；没有额度结果时写原因。之后依次是可选的「建议换席位」「重置」
+    // 「有新版本 / 已更新待重启」各行。
     tooltip: sessionTooltipText({
       quotas: result?.ok ? [result] : [],
       quotaNote: quotaNote(state, result, state?.providerId ? quota.sourceFor(state.providerId) : undefined),
-      switchTo: result?.ok ? switchSuggestion(state) : null,
+      switchTo,
       updateTo: updateAvailable,
-    }, copy),
+      updatedTo,
+    }, copy, { now: now() }),
     };
   }
 
@@ -244,6 +331,8 @@ export async function activate(ctx, { home, fetch: fetchImpl = globalThis.fetch,
     const state = sessions.get(sessionId);
     if (state) update(render(state), { sessionId });
   }
+
+  const rerenderAll = () => { show(null); for (const sessionId of sessions.keys()) show(sessionId); };
 
   async function refreshStats(sessionId) {
     const state = stateFor(sessionId);
@@ -309,7 +398,7 @@ export async function activate(ctx, { home, fetch: fetchImpl = globalThis.fetch,
     show(null);
     for (const sessionId of sessions.keys()) show(sessionId);
   });
-  ctx.settings?.onDidChange?.(() => guarded("settings", configure().then(refreshQuota)));
+  ctx.settings?.onDidChange?.(() => { settingsRevision += 1; return guarded("settings", configure().then(refreshQuota)); });
   ctx.workbench.onDidChange((event) => guarded("workbench", restoreVisible(event?.sessions ?? [])));
 
   ctx.models.onDidGenerate(({ sessionId, requestId, model, phase, outputTokensPerSecond: rate, timeToFirstTokenMs }) => {
@@ -337,7 +426,8 @@ export async function activate(ctx, { home, fetch: fetchImpl = globalThis.fetch,
   // 定时刷新全部可见会话与额度；返回本次刷新的 promise，便于等待一轮刷新结束。
   function tick() {
     const work = [...sessions.keys()].map((sessionId) => guarded("usage database", refreshStats(sessionId)));
-    return Promise.all([...work, guarded("quota", refreshQuota())]);
+    // 先看 ZCode 的 provider 配置有没有变（换了 Key），再刷新额度：顺序不能反，否则这一轮还在用旧 Key 的实例
+    return Promise.all([...work, guarded("quota", configure().then(refreshQuota))]);
   }
   const timer = setInterval(tick, REFRESH_MS);
   timer.unref?.();
@@ -353,6 +443,9 @@ export async function activate(ctx, { home, fetch: fetchImpl = globalThis.fetch,
             sessionId,
             locale: copy.lang,
             providerId: state?.providerId ?? null,
+            // 当前会话所在的席位名（provider 的名字）与模型：面板标题栏用它代替没有意义的会话 id
+            seat: (state?.providerId ? quota.current(state.providerId, { modelId: state.modelId }) : undefined)?.label ?? null,
+            model: state?.modelId ?? null,
             live: state?.live ?? null,
             snapshot: sessionId ? await readSessionSnapshot(dbPath, sessionId) : null,
             quota: state?.providerId ? quota.current(state.providerId) ?? null : null,
@@ -366,7 +459,10 @@ export async function activate(ctx, { home, fetch: fetchImpl = globalThis.fetch,
           const provider = state?.providerId ? quota.sourceFor(state.providerId) : null;
           const current = provider ? quota.current(state.providerId) : null;
           return {
-            results: quota.all(),
+            // 余额类结果带上提醒级别（empty / low / null），面板据此给余额上色
+            results: quota.all().map((item) => (item?.ok && item.kind === "balance" ? { ...item, level: balanceLevel(balanceAmount(item), lowBalanceLine()) } : item)),
+            // 现在是不是 GLM 的高峰时段（工作日 14–18 点北京时间）：GLM 席位的卡片标题旁标出来
+            glmPeak: isGlmPeak(now()),
             currentSource: provider?.id ?? null,
             // 当前会话席位的实例 id（带 @指纹），面板用它标出「当前」。
             currentSourceId: current?.source ?? null,
@@ -374,10 +470,52 @@ export async function activate(ctx, { home, fetch: fetchImpl = globalThis.fetch,
             hidden: [...hiddenSources],
             // 当前席位快用完时建议换到的席位（面板在额度来源顶部提示）；没有可换的席位时为 null。
             switchTo: state ? switchSuggestion(state) : null,
-            // 有新版本时非空 { version }：面板提示去「设置 → 插件」里更新。插件不自己安装。
+            // 有新版本时非空 { version }；点过面板的「更新」之后变成 null，改由 updatedTo 提示重启。
             updateTo: updateAvailable,
+            updatedTo,
+            updateBusy: updateRunning,
             currentVersion: ctx.extension?.version ?? null,
+            // 来源诊断：配置过、但没有卡片的 provider 及原因；当前会话正在用的那个标出来
+            unlisted: unlistedProviders(providerRules, quota, { current: state?.providerId ?? null }),
+            // 最近一次发现 ZCode 里的 Key 变了并自动重新读取的时间（毫秒时间戳）；从没变过是 null
+            keysChangedAt: rulesChangedAt,
           };
+        },
+      },
+      // 面板「重新读取 Key」：立刻重读 ZCode 的 provider 配置并刷新一轮额度——在 ZCode 里换了 Key 之后用，不用重启。
+      // 只是重读配置，不改 ZCode 的任何东西。changed：这次读到的规则和上次不一样；sources：现在带 Key 的来源个数。
+      reloadKeys: {
+        run: async () => {
+          const result = await configure({ force: true });
+          await refreshQuota();
+          rerenderAll();
+          return { reloaded: true, changed: result.changed, sources: result.sources };
+        },
+      },
+      // 面板「更新到 x.y.z」按钮：跑一次 ZCode 自带的更新命令。只在用户点了按钮时执行；成功后记下版本，重启前一直提示重启。
+      update: {
+        run: async () => {
+          if (updatedTo) return { ok: true, version: updatedTo.version, changed: false, restartNeeded: true };
+          if (updateRunning) return { ok: false, error: "busy" };
+          // 与检查更新同一道闸：只对本项目 GitHub 市场安装的用户开放
+          if (!isPublishedInstall(ctx.extension?.path, { home })) return { ok: false, error: "not-published" };
+          updateRunning = true;
+          try {
+            const result = await selfUpdater.run();
+            ctx.log.info(`Usage & Quota: update ${result.ok ? `installed ${result.version}` : `failed (${result.error})`}`);
+            if (result.ok) {
+              updatedTo = { version: result.version };
+              updateAvailable = null;
+              announce(copy.updatedChip());
+            }
+            return { ...result, restartNeeded: result.ok };
+          } catch (error) {
+            warnOnce("self update", error);
+            return { ok: false, error: "error", restartNeeded: false };
+          } finally {
+            updateRunning = false;
+            rerenderAll();
+          }
         },
       },
       // 面板隐藏 / 恢复一张来源卡片：写入插件数据目录的 hidden-sources.json，返回最新隐藏列表。

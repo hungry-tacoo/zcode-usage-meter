@@ -31,6 +31,26 @@ export function formatPercent(ratio) {
   return text.endsWith(".0") ? text.slice(0, -2) : text;
 }
 
+const DAY_MS = 86_400_000;
+// 紧凑的时长：42m / 1h05m / 2h / 2d3h；不足一分钟写 <1m。胶囊、悬停卡片里写重置倒计时用（gap 是天数与小时之间的间隔）。
+export function shortDuration(ms, gap = "") {
+  if (!Number.isFinite(ms) || ms < 0) return null;
+  if (ms < 60_000) return "<1m";
+  const minutes = Math.round(ms / 60_000);
+  if (minutes < 60) return `${minutes}m`;
+  if (minutes < 1440) return `${Math.floor(minutes / 60)}h${minutes % 60 ? `${String(minutes % 60).padStart(2, "0")}m` : ""}`;
+  const hours = Math.round(minutes / 60);
+  return `${Math.floor(hours / 24)}d${hours % 24 ? `${gap}${hours % 24}h` : ""}`;
+}
+
+// 来源查询失败时的一句话：认得的错误码翻成能照着做的提示，并保留原码便于排查；认不出的只说「查询失败（原码）」。
+export function failureText(error, copy) {
+  const code = String(error ?? "").trim();
+  if (!code) return copy.failed;
+  const hint = copy.errorHint(code);
+  return hint ? `${copy.failed}${copy.errColon}${hint}${copy.errOpen}${code}${copy.errClose}` : `${copy.failed}${copy.errOpen}${code}${copy.errClose}`;
+}
+
 export function sparkBars(values) {
   const numbers = values.filter((value) => Number.isFinite(value));
   const min = Math.min(...numbers);
@@ -104,7 +124,10 @@ export const levelDot = (ratio) => (!Number.isFinite(ratio) ? "⚪" : ratio <= 0
 // 免得刚好卡在边上被宿主截成「…」。
 export const CHIP_PX = 126;
 const EMOJI_PX = 16.48;
-const MEASURED_PX = new Map([[0x25, 10.69], [0x20, 3.56], [0xb7, 2.89], [0x2026, 9.77]]);
+const MEASURED_PX = new Map([[0x25, 10.69], [0x20, 3.56], [0xb7, 2.89], [0x2026, 9.77], [0x21bb, 9.0], [0x2192, 12.0]]);
+// 积分数量：最多两位小数，上千加千分位（326.79、2,600）。
+const counted = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
+const credits = (value) => (Number.isFinite(value) ? counted.format(value) : DASH);
 export function chipWidth(text) {
   let total = 0;
   for (const char of String(text)) {
@@ -117,8 +140,27 @@ export function chipWidth(text) {
 }
 const chipName = (window, lang) => window.short?.[lang] ?? window.label?.[lang] ?? "";
 const chipPct = (window) => `${wholePercent(window.percentRemaining)}%`;
+const SPENT = 0.005; // 剩余不到 0.5% 算用完
 
-export function quotaStatusText({ windows, compact = false }, copy) {
+// 「建议换席位」写进胶囊：只留卡住人的那个窗口，后面接「换到 席位名」（如「🟠5h 12% 换到团队」；英文「🟠5h 12% → Team B」），
+// 不悬停也看得到。用文字而不是箭头符号：↷ 之类没人看得懂。完整席位名放不下时依次截短（带空格的名字逐个词往后截，
+// 如 BigModel Coding Plan 2 → BigModel Coding… → BigModel…；不带空格的长名字截到 4 个字），同时可以去掉窗口名来保住席位名；
+// 实在放不下，再用更短的说法（中文「换 BigModel…」，英文与上一档相同），最后只剩「换席位」（英文只剩箭头）。
+function hintCandidates(window, label, part, bare, copy) {
+  const name = String(label).trim();
+  const cuts = [name];
+  if (name.includes(" ")) {
+    for (let at = name.lastIndexOf(" "); at > 0; at = name.lastIndexOf(" ", at - 1)) cuts.push(`${name.slice(0, at)}…`);
+  } else if (name.length > 6) {
+    cuts.push(`${name.slice(0, 4)}…`);
+  }
+  const forms = [copy.switchChip, copy.switchChipShort].flatMap((phrase) => [...new Set(cuts)].flatMap((cut) => [`${part(window, " ")} ${phrase(cut)}`, `${bare(window)} ${phrase(cut)}`]));
+  return [...new Set(forms), `${part(window, " ")} ${copy.switchChipBare()}`, `${bare(window)} ${copy.switchChipBare()}`];
+}
+
+// switchTo：seatToSwitchTo 给出的建议（{ label, … }）或 null。有建议时优先用带提示的写法，都放不下再退回普通的额度写法。
+// now：判断重置时间是否已过用（可注入，便于测试）。
+export function quotaStatusText({ windows, compact = false, switchTo, now = Date.now() }, copy) {
   // 窗口对象没有 number / unit 字段（解析时没保留），按总量升序 = 窗口由短到长（5 小时在周之前）。
   const list = (windows ?? []).filter((window) => window?.label && Number.isFinite(window.percentRemaining))
     .sort((a, b) => (a.total ?? Infinity) - (b.total ?? Infinity));
@@ -129,10 +171,17 @@ export function quotaStatusText({ windows, compact = false }, copy) {
   // 紧凑写法（界面字号调大时用）：文字变成 13px 而文字区不变，预算按比例收紧，自然落到放得下的那一档。
   const budget = compact ? CHIP_PX * 12 / 13 : CHIP_PX;
   const fits = (text) => chipWidth(text) <= budget && text.length <= STATUS_MAX;
+  // 积分存量（不按周期重置的额度，如 WorkBuddy 的加量积分）：百分比没有意义——总量是把规则不同的池子加起来的——
+  // 胶囊直接写还剩多少：「326.79 积分」。不带彩色点：没有「占周期的百分之几」就谈不上见底变色。
+  const stock = list.every((window) => window.stock === true) ? tightest : null;
+  if (stock && Number.isFinite(stock.remaining)) {
+    const unit = copy.creditUnit ?? "";
+    return [`${credits(stock.remaining)} ${unit}`, `${credits(stock.remaining)}`].find(fits) ?? `${credits(stock.remaining)}`;
+  }
   const part = (window, gap) => `${levelDot(window.percentRemaining)}${chipName(window, lang)}${gap}${chipPct(window)}`;
   const bare = (window) => `${levelDot(window.percentRemaining)}${chipPct(window)}`;
   // 由宽到窄依次退让：去周窗口的空格 → 去两个空格 → 周窗口只留彩点和数字 → 只留第一个窗口 → 只留最紧窗口的彩点和数字。
-  const candidates = second ? [
+  const plain = second ? [
     `${part(first, " ")} ${part(second, " ")}`,
     `${part(first, " ")} ${part(second, "")}`,
     `${part(first, "")} ${part(second, "")}`,
@@ -141,8 +190,70 @@ export function quotaStatusText({ windows, compact = false }, copy) {
     part(tightest, " "),
     bare(tightest),
   ] : [part(first, " "), part(first, ""), bare(first)];
+  // 最紧的窗口 ≤ 20%、且 24 小时内会重置时，把它距重置的时间写进胶囊（如「🔴5h 0% ↻42m」）：见底时最先想知道的就是「还要等多久」。
+  // 更久才重置的（比如周额度见底、还有 5 天）不值得为它挤掉另一个窗口，倒计时去悬停卡片里看。
+  // 带倒计时的写法排在前面，由宽到窄；放不下的让给后面的普通写法，所以胶囊不会因为多了倒计时而被截断。
+  const timed = tightest.percentRemaining <= 0.2 && Number.isFinite(tightest.resetAt) && tightest.resetAt > now && tightest.resetAt - now < DAY_MS ? `↻${shortDuration(tightest.resetAt - now)}` : null;
+  const other = second ? (first === tightest ? second : first) : null;
+  const timedCandidates = !timed ? [] : [
+    // 倒计时挂在最紧的窗口上：先尽量带着另一个窗口（完整 → 只留彩点和数字），再让它整个让出；
+    // 倒计时前留空格的写法放不下时，去掉这个空格再带着另一个窗口试一次
+    ...(second ? [`${part(tightest, " ")} ${timed} ${part(other, " ")}`, `${part(tightest, " ")} ${timed} ${bare(other)}`, `${part(tightest, " ")}${timed} ${bare(other)}`] : []),
+    `${part(tightest, " ")} ${timed}`,
+    `${part(tightest, "")}${timed}`,
+    `${bare(tightest)} ${timed}`,
+    `${bare(tightest)}${timed}`,
+  ];
+  // 某个窗口已经用完（如本周额度 0%）：套餐的两个上限同时生效，这个席位现在就是用不了，别的窗口剩多少都谈不上。
+  // 这时胶囊只留用完的那个窗口（「🔴周 0%」，24 小时内重置的再带倒计时），不再并排显示「🟢5h 100%」——那会让人以为还能用。
+  const blocked = tightest.percentRemaining <= SPENT && second ? [
+    ...(timed ? [`${part(tightest, " ")} ${timed}`, `${part(tightest, "")}${timed}`] : []),
+    part(tightest, " "),
+    bare(tightest),
+  ] : [];
+  const candidates = switchTo?.label ? [...hintCandidates(tightest, switchTo.label, part, bare, copy), ...plain]
+    : blocked.length ? [...blocked, ...timedCandidates, ...plain]
+      : timed ? [...timedCandidates, ...plain] : plain;
   return candidates.find(fits) ?? candidates.at(-1);
 }
+
+// 余额类来源（DeepSeek、阿里云百炼）的胶囊：直接写余额（「¥0.87」「代金券 ¥269.07」）——余额没有「占周期的百分之几」，平时不带彩色点；
+// 低于用户设的提醒线带 🟠、已经是 0 带 🔴（level，见 balanceLevel）。放不下时去掉「代金券 / Voucher」只留金额；彩点比这个字样要紧，
+// 所以先去掉字样、最后才去掉彩点。
+export function balanceStatusText({ display, level = null, compact = false }, copy) {
+  const text = String(display ?? "").trim();
+  if (!text) return null;
+  const budget = compact ? CHIP_PX * 12 / 13 : CHIP_PX;
+  const fits = (candidate) => chipWidth(candidate) <= budget && candidate.length <= STATUS_MAX;
+  const dot = level === "empty" ? "🔴" : level === "low" ? "🟠" : "";
+  const bare = text.replace(/^(?:代金券|Voucher) /, "");
+  const candidates = [...new Set([dot + text, ...(bare !== text ? [dot + bare] : []), text, ...(bare !== text ? [bare] : [])])];
+  return candidates.find(fits) ?? candidates.at(-1);
+}
+
+// 余额类结果大字上的那个金额：有代金券时是代金券余额（百炼账号真正能花的钱——现金是 0 也不算用完），否则是可用额度。
+export const balanceAmount = (result) => {
+  const balance = result?.balance;
+  const value = balance ? (balance.voucher != null ? balance.voucher : balance.total) : null;
+  return Number.isFinite(value) ? value : null;
+};
+
+// 余额的提醒级别：已经是 0 永远是 empty；提醒线（用户设置，按来源自己的货币单位，不大于 0 = 不设）以内的才是 low，其余 null。
+export function balanceLevel(amount, line) {
+  if (!Number.isFinite(amount)) return null;
+  if (amount <= 0) return "empty";
+  return Number.isFinite(line) && line > 0 && amount <= line ? "low" : null;
+}
+
+// GLM Coding Plan 的高峰时段：每周一至周五 14:00–18:00（北京时间），此时按全价扣积分，其余时段按 5 折。个人版与团队版条款相同
+// （docs.bigmodel.cn/cn/coding-plan 与 /team，2026-12 查）。按 UTC+8 算，不看本机时区。
+export function isGlmPeak(now = Date.now()) {
+  const beijing = new Date(now + 8 * 3600_000);
+  const day = beijing.getUTCDay();
+  const minutes = beijing.getUTCHours() * 60 + beijing.getUTCMinutes();
+  return day >= 1 && day <= 5 && minutes >= 14 * 60 && minutes < 18 * 60;
+}
+
 export function sessionStatusText({ turns, steps, rate }, copy) {
   const exact = Number.isFinite(steps) && steps > 0 ? String(steps) : null;
   const labels = exact ? [exact, steps >= 1000 ? compact(steps) : null, steps >= 1000 ? compactWhole(steps) : null] : [];
@@ -223,10 +334,40 @@ const chinese = {
   noQuota: "额度 —",
   staleLegend: "*为缓存值",
   open: "点击打开用量面板 →",
-  // 建议换席位：席位名、窗口名、那个席位在这个窗口的剩余百分比
-  switchSeat: (label, window, left) => `↷ 建议换到 ${label}（${window} 剩余 ${left}%）`,
-  // 有新版本：只提醒，更新走 ZCode 的「设置 → 插件」
-  updateAvailable: (version) => `↑ 有新版本 ${version}：在 设置 → 插件 里更新`,
+  // 建议换席位：席位名、窗口名、那个席位在这个窗口的剩余百分比。不用箭头符号（↷ 没人看得懂），直接写文字。
+  // 胶囊里席位名以拉丁字母 / 数字开头时前面留一个空格（「换到 BigModel…」），汉字开头不留（「换到团队」）
+  switchSeat: (label, window, left) => `建议换到 ${label}（${window} 剩余 ${left}%）`,
+  switchChip: (label) => (/^[A-Za-z0-9]/.test(label) ? `换到 ${label}` : `换到${label}`),
+  // 长席位名放不下「换到 X」时的更短说法
+  switchChipShort: (label) => (/^[A-Za-z0-9]/.test(label) ? `换 ${label}` : `换${label}`),
+  switchChipBare: () => "换席位",
+  // 积分存量（不按周期重置的额度）的胶囊：直接写数量
+  creditUnit: "积分",
+  // 重置一行：↻ 重置 5h 42m 后 · 周 2d 3h 后
+  resetLabel: "重置 ",
+  resetIn: (gap) => `${gap} 后`,
+  resetMark: "↻",
+  // 查询失败：认得的错误码翻成能照着做的话
+  failed: "查询失败",
+  errColon: "：", errOpen: "（", errClose: "）",
+  errorHint: (code) => /^http-40[13]$/.test(code) ? "Key 无效或没有权限，到 ZCode 的 provider 设置里检查"
+    : code === "http-429" ? "厂商限制了请求频率，稍等再看"
+      : /^http-5\d\d$/.test(code) ? "厂商接口暂时出错，稍后再试"
+        : code === "timeout" ? "连接超时"
+          : code === "network" ? "网络不通，或本机代理拦住了请求"
+            : code === "parse" ? "接口返回了认不出的数据，插件可能需要更新"
+              : /InvalidAccessKeyId|SignatureDoesNotMatch/.test(code) ? "AccessKey ID 或 Secret 不对，到 设置 → 插件 里检查"
+                : /NoPermission|NotAuthorized|Forbidden/.test(code) ? "这个子账号没有只读费用中心权限（AliyunBSSReadOnlyAccess）"
+                  : code === "NotApplicable" ? "这个账号不允许子账号查询余额，只能不配这一项"
+                    : /AuthSiteFail/.test(code) ? "账号所属站点和接口端点不匹配（国际站账号暂不支持）"
+                      : code === "gateway-unreachable" ? "本地网关没有响应：magpie 没有在运行，或网关地址变了" : "",
+  // 有新版本：悬停卡片里指向面板上的一键更新；面板与 设置 → 插件 都能更新
+  updateAvailable: (version) => `↑ 有新版本 ${version}：点开面板一键更新，或到 设置 → 插件`,
+  // 面板里点过「更新」之后：重启 ZCode 才生效
+  updatedRestart: (version) => `↑ 已更新到 ${version}：重启 ZCode 后生效`,
+  // 胶囊上短暂显示的两句（发现新版本 / 更新完成时各显示一分钟，之后恢复额度）
+  updateChip: (version) => `↑ 新版本 ${version}`,
+  updatedChip: () => `已更新 重启生效`,
   openTokens: "点击打开 Token 面板 →",
   // 合计行之后是子代理行：只在确有子代理且数据可用时出现；并入时合计行写明口径。
   tokenRows: (view) => [
@@ -260,8 +401,31 @@ const english = {
   noQuota: "Quota —",
   staleLegend: "*cached",
   open: "Open usage dashboard →",
-  switchSeat: (label, window, left) => `↷ Switch to ${label} (${window} ${left}% left)`,
-  updateAvailable: (version) => `↑ Version ${version} available: update under Settings → Plugins`,
+  switchSeat: (label, window, left) => `Switch to ${label} (${window} ${left}% left)`,
+  switchChip: (label) => `→ ${label}`,
+  switchChipShort: (label) => `→ ${label}`,
+  switchChipBare: () => "→",
+  creditUnit: "credits",
+  resetLabel: "Resets ",
+  resetIn: (gap) => `in ${gap}`,
+  resetMark: "↻",
+  failed: "Lookup failed",
+  errColon: ": ", errOpen: " (", errClose: ")",
+  errorHint: (code) => /^http-40[13]$/.test(code) ? "the key is invalid or not allowed; check the provider settings in ZCode"
+    : code === "http-429" ? "the vendor is rate-limiting requests; try again later"
+      : /^http-5\d\d$/.test(code) ? "the vendor's API has a temporary problem; try again later"
+        : code === "timeout" ? "the request timed out"
+          : code === "network" ? "no network, or a local proxy blocked the request"
+            : code === "parse" ? "the API returned data the plugin cannot read; the plugin may need an update"
+              : /InvalidAccessKeyId|SignatureDoesNotMatch/.test(code) ? "the AccessKey ID or Secret is wrong; check it under Settings → Plugins"
+                : /NoPermission|NotAuthorized|Forbidden/.test(code) ? "this RAM user lacks read-only billing access (AliyunBSSReadOnlyAccess)"
+                  : code === "NotApplicable" ? "this account does not let a RAM user read the balance; leave this unconfigured"
+                    : /AuthSiteFail/.test(code) ? "the account's site does not match the endpoint (international accounts are not supported yet)"
+                      : code === "gateway-unreachable" ? "the local gateway did not answer — magpie is not running, or its address changed" : "",
+  updateAvailable: (version) => `↑ Version ${version} available: update from the dashboard or Settings → Plugins`,
+  updatedRestart: (version) => `↑ Updated to ${version}: restart ZCode to apply`,
+  updateChip: (version) => `↑ Update ${version}`,
+  updatedChip: () => `Updated · restart`,
   openTokens: "Open token dashboard →",
   tokenRows: (view) => [
     `Turn in ${count(view.turn?.inputTokens)} · out ${count(view.turn?.outputTokens)} · cached ${count(view.turn?.cacheReadTokens)} (${hitRate(view.turn?.cacheHitRate)})`,
@@ -299,19 +463,29 @@ function switchRow(suggestion, copy) {
   return copy.switchSeat(suggestion.label, window, left);
 }
 
-// 「有新版本」一行：只提醒，更新走 ZCode 的「设置 → 插件」。
+// 「有新版本」一行；面板里点过更新之后再换成「已更新，重启生效」一行。
 const updateRow = (update, copy) => (update?.version ? copy.updateAvailable(update.version) : null);
+const restartRow = (updated, copy) => (updated?.version ? copy.updatedRestart(updated.version) : null);
 
-// 会话悬浮卡片：一行当前席位的额度（带各窗口的剩余比例，不写来源名），之后是可选的「建议换席位」「有新版本」两行，
+// 「重置」一行：当前席位各窗口距重置还有多久（没有重置时间、或已经过了的窗口不写）。
+function resetRow(view, copy, now) {
+  const { lang } = copy;
+  const parts = (view.quotas ?? []).flatMap((quota) => quota.windows ?? [])
+    .filter((window) => Number.isFinite(window?.resetAt) && window.resetAt > now)
+    .map((window) => `${window.short?.[lang] ?? window.label?.[lang] ?? ""} ${copy.resetIn(shortDuration(window.resetAt - now, " "))}`);
+  return parts.length ? `${copy.resetMark} ${copy.resetLabel}${parts.join(" · ")}` : null;
+}
+
+// 会话悬浮卡片：一行当前席位的额度（带各窗口的剩余比例，不写来源名），之后是可选的「建议换席位」「重置」「有新版本 / 已更新待重启」各行，
 // 再加空行与引导行。轮次 / 速率 / 首字在面板里看。
-// 超过 200 字符时依次让出：新版本行 → 建议行 → 备注 → stale 图例（额度数字始终保留），最后把额度行截到放得下。
-export function sessionTooltipText(view, copy) {
+// 超过 200 字符时依次让出：新版本行 → 重置行 → 建议行 → 备注 → stale 图例（额度数字始终保留），最后把额度行截到放得下。
+export function sessionTooltipText(view, copy, { now = Date.now() } = {}) {
   const quotaLines = [
     quotaRow(view, copy),
     quotaRow(view, copy, { note: false }),
     quotaRow(view, copy, { note: false, legend: false }),
   ];
-  const optional = [switchRow(view.switchTo, copy), updateRow(view.updateTo, copy)].filter(Boolean);
+  const optional = [switchRow(view.switchTo, copy), resetRow(view, copy, now), updateRow(view.updateTo, copy) ?? restartRow(view.updatedTo, copy)].filter(Boolean);
   // 额度行 + 尽量多的可选行（靠前的优先）：找第一个整体放得下的组合
   let chosen = null;
   for (const line of quotaLines) {

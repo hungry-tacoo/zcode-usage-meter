@@ -181,8 +181,38 @@ test("quota cards: the current seat first, failures explained, balances as money
   assert.deepEqual(list.map((card) => card.classList.contains("current")), [true, false, false, false]);
   // 没有配 Key 的席位写原因；别的失败写「查询失败」和类别码
   assert.match(list[0].textContent, /^BigModel Coding Plan当前隐藏未配置 Key：/);
+  // 别的失败：认得的错误码配一句能照着做的话，原码留在括号里；认不出的只说「查询失败」
   const broken = await renderDashboard({ tools: { snapshot, quota: quotaWith({ results: [{ ok: false, source: "x", label: "Relay", error: "http-502", fetchedAt: now }] }) } });
-  assert.equal(cardTexts(broken)[0], "Relay隐藏查询失败 (http-502)");
+  assert.equal(cardTexts(broken)[0], "Relay隐藏查询失败：厂商接口暂时出错，稍后再试（http-502）");
+  const unknown = await renderDashboard({ tools: { snapshot, quota: quotaWith({ results: [{ ok: false, source: "x", label: "Relay", error: "weird-1", fetchedAt: now }] }) } });
+  assert.equal(cardTexts(unknown)[0], "Relay隐藏查询失败（weird-1）");
+  const noPermission = await renderDashboard({ tools: { snapshot, quota: quotaWith({ results: [{ ok: false, source: "aliyun", label: "阿里云百炼", error: "NoPermission", fetchedAt: now }] }) } });
+  assert.equal(cardTexts(noPermission)[0], "阿里云百炼隐藏查询失败：这个子账号没有只读费用中心权限（AliyunBSSReadOnlyAccess）（NoPermission）");
+  // 网关连不上；来源自己给了一句话的原因（如 magpie 读不出某个账号）：照它说的写
+  const offline = await renderDashboard({ tools: { snapshot, quota: quotaWith({ results: [{ ok: false, source: "magpie", label: "magpie", error: "gateway-unreachable", fetchedAt: now }] }) } });
+  assert.equal(cardTexts(offline)[0], "magpie隐藏查询失败：本地网关没有响应：magpie 没有在运行，或网关地址变了（gateway-unreachable）");
+  const explained = await renderDashboard({ tools: { snapshot, quota: quotaWith({ results: [{ ok: false, source: "magpie@x", label: "ZCode · ZCode", error: "source-error", message: "<img src=x onerror=alert(1)> has no plan", fetchedAt: now }] }) } });
+  assert.equal(cardTexts(explained)[0], "ZCode · ZCode隐藏查询失败：<img src=x onerror=alert(1)> has no plan");
+  assert.equal(cards(explained)[0].findAll((node) => node.tagName === "IMG").length, 0);
+  // 主额度的拆分（magpie 账号）：来源给的中英文各一句，写在仪表下面；没有这个字段的（GLM 套餐）不写
+  const viaGateway = await renderDashboard({ tools: { snapshot, quota: quotaWith({ results: [
+    { ok: true, source: "magpie@a1b2c3d4", label: "WorkBuddy · A", kind: "quota", fetchedAt: now, display: { zh: "总积分余14%", en: "Total c… 14% left" },
+      detail: { zh: "总积分 剩余14%（其中 积分 剩余0% · 加量积分 剩余16%）", en: "Total credits 14% left (of which Credits 0% left · Extra credits 16% left)" },
+      breakdown: { zh: "其中 <img src=x onerror=alert(1)> 剩余0% · 加量积分 剩余16%", en: "of which Credits 0% left" },
+      windows: [window("总积分", "Total credits", 0.136, 6 * day, 3300)] },
+    quota.results[1],
+  ] }) } });
+  const gatewayCards = cards(viaGateway);
+  assert.match(gatewayCards[0].textContent, /^WorkBuddy · A隐藏13\.6%剩余总积分 · 重置 6d其中 <img src=x onerror=alert\(1\)> 剩余0% · 加量积分 剩余16%$/);
+  assert.equal(gatewayCards[0].findAll((node) => node.tagName === "IMG").length, 0);
+  // GLM 套餐那张（第二个结果）没有拆分行
+  assert.doesNotMatch(gatewayCards[1].textContent, /其中|of which/);
+  const gatewayEnglish = await renderDashboard({ tools: { snapshot: { ...snapshot, locale: "en" }, quota: quotaWith({ results: [
+    { ok: true, source: "magpie@a1b2c3d4", label: "WorkBuddy · A", kind: "quota", fetchedAt: now, display: { zh: "总积分余14%", en: "Total c… 14% left" },
+      detail: { zh: "总积分 剩余14%（其中 积分 剩余0%）", en: "Total credits 14% left (of which Credits 0% left)" }, breakdown: { zh: "其中 积分 剩余0%", en: "of which Credits 0% left" },
+      windows: [window("总积分", "Total credits", 0.136, 6 * day, 3300)] },
+  ] }) }, locale: "en-US" });
+  assert.match(cards(gatewayEnglish)[0].textContent, /of which Credits 0% left$/);
   // 余额类来源：大字金额 + 充值 / 赠送拆分
   assert.equal(list[1].textContent, "DeepSeek隐藏¥0.61充值 ¥0.61 · 赠送 ¥0.00");
   // 环形仪表：中间是剩余百分比，下面是窗口名与重置倒计时（没有重置时间就不写）
@@ -257,6 +287,51 @@ test("a card can be hidden and restored, and hidden cards are listed at the bott
   assert.equal(page.el("hiddenBar").hidden, true);
 });
 
+test("accounts of the same upstream share one card: the current account first and named inside the card; hide takes the whole card", async () => {
+  // 经 magpie 转发的账号：upstream / account 由扩展端给出（同一个上游的账号并成一张卡片）
+  const workbuddy = (user, percentRemaining, extra = {}) => ({ ok: true, source: `magpie@${user}`, label: `WorkBuddy · ${user}`, kind: "quota", fetchedAt: now,
+    display: { zh: `总积分余${Math.round(percentRemaining * 100)}%`, en: `Total credits ${Math.round(percentRemaining * 100)}% left` }, detail: { zh: `总积分 剩余${Math.round(percentRemaining * 100)}%`, en: `Total credits ${Math.round(percentRemaining * 100)}% left` },
+    breakdown: { zh: `其中 积分 剩余0% · 加量积分 剩余${Math.round(percentRemaining * 100)}%`, en: "of which Credits 0% left" },
+    windows: [window("总积分", "Total credits", percentRemaining, 6 * day, 3300)], upstream: { id: "workbuddy", label: "WorkBuddy" }, account: user, ...extra });
+  const trae = { ok: true, source: "magpie@trae", label: "Trae CN · 无问西东", kind: "quota", fetchedAt: now, display: { zh: "积分余47%", en: "Credits 47% left" }, detail: { zh: "积分 剩余47%", en: "Credits 47% left" },
+    windows: [window("积分", "Credits", 0.47, 2 * hour, 2200)], upstream: { id: "trae-cn", label: "Trae CN" }, account: "无问西东" };
+  const unreadable = (user, message) => ({ ok: false, source: `magpie@z-${user}`, label: `ZCode · ${user}`, error: "source-error", message, fetchedAt: now, upstream: { id: "zcode", label: "ZCode" }, account: user });
+  const results = [trae, workbuddy("188****7850", 0.136), unreadable("a", "this account has no GLM Coding Plan"), unreadable("b", "<img src=x onerror=alert(1)> has no plan"), workbuddy("DeR", 0.176, { stale: true })];
+  let hidden = [];
+  const setHidden = ({ source, hidden: flag }) => { hidden = flag ? [...hidden, source] : hidden.filter((id) => id !== source); return { hidden }; };
+  const page = await renderDashboard({ tools: { snapshot, quota: () => quotaWith({ results, currentSource: "magpie", currentSourceId: "magpie@DeR", hidden }), setHidden } });
+  let list = cards(page);
+  // 三张卡：WorkBuddy（两个账号并成一张；含当前账号，排最前）、Trae CN（这个上游只有一个账号，照旧不并）、ZCode（两个账号都读不出，也并）
+  assert.deepEqual(list.map(cardName), ["WorkBuddy", "Trae CN · 无问西东", "ZCode"]);
+  assert.deepEqual(list.map((card) => card.classList.contains("current")), [true, false, false]);
+  // 并起来的卡：当前账号排第一，每个账号标账号名（标题已经是上游名，不重复写）；「当前」「缓存值」标在账号旁，标题行不再重复
+  const accountsOf = (card) => card.findAll((node) => node.classList.contains("account"));
+  const who = (cell) => cell.findAll((node) => node.classList.contains("who"))[0].textContent;
+  assert.deepEqual(accountsOf(list[0]).map(who), ["DeR当前缓存值", "188****7850"]);
+  assert.deepEqual(accountsOf(list[0]).map((cell) => gauges(cell).map((gauge) => gauge.textContent)), [["17.6%剩余总积分 · 重置 6d"], ["13.6%剩余总积分 · 重置 6d"]]);
+  assert.match(accountsOf(list[0])[0].textContent, /^DeR当前缓存值17\.6%剩余总积分 · 重置 6d其中 积分 剩余0% · 加量积分 剩余18%$/);
+  assert.equal(list[0].findAll((node) => node.classList.contains("head"))[0].textContent, "WorkBuddy隐藏");
+  // 读不出的账号：并成一张，每个账号一行网关给的原因，原因当文字处理
+  assert.deepEqual(accountsOf(list[2]).map((cell) => cell.textContent), ["a查询失败：this account has no GLM Coding Plan", "b查询失败：<img src=x onerror=alert(1)> has no plan"]);
+  assert.equal(list[2].findAll((node) => node.tagName === "IMG").length, 0);
+  // 点并卡的「隐藏」：卡里每个账号各调一次 setHidden（按卡里的顺序），整张卡收起，底部逐个账号列出
+  await hideButton(list[0]).click();
+  await flush();
+  assert.deepEqual(sent(page.named("setHidden")), [{ name: "setHidden", source: "magpie@DeR", hidden: true }, { name: "setHidden", source: "magpie@188****7850", hidden: true }]);
+  assert.deepEqual(cards(page).map(cardName), ["Trae CN · 无问西东", "ZCode"]);
+  assert.equal(page.text("hiddenBar"), "已隐藏：WorkBuddy · 188****7850 · 恢复WorkBuddy · DeR · 恢复全部恢复");
+  // 只恢复一个账号：这个上游只剩一个账号，卡片回到不并的样子（标题是「上游 · 账号」）
+  await page.find("hiddenBar", (node) => node.classList.contains("restore"))[1].click();
+  await flush();
+  list = cards(page);
+  assert.deepEqual(list.map(cardName), ["WorkBuddy · DeR", "Trae CN · 无问西东", "ZCode"]);
+  assert.equal(list[0].classList.contains("current"), true);
+  assert.match(list[0].textContent, /^WorkBuddy · DeR当前缓存值隐藏17\.6%剩余总积分/);
+  // 没有并卡信息的结果照旧一个来源一张卡，不会因为标签相同被并到一起
+  const plain = await renderDashboard({ tools: { snapshot, quota: quotaWith({ results: [trae, { ...trae, source: "magpie@trae2", upstream: undefined, account: undefined }] }) } });
+  assert.deepEqual(cards(plain).map(cardName), ["Trae CN · 无问西东", "Trae CN · 无问西东"]);
+});
+
 test("the dashboard shows a switch hint above the cards only when the extension suggests a seat", async () => {
   // 没有建议：提示条不显示
   const none = await renderDashboard({ tools: { snapshot, quota } });
@@ -278,8 +353,8 @@ test("the dashboard shows a switch hint above the cards only when the extension 
   assert.equal((await renderDashboard({ tools: { snapshot, quota: quotaWith({ switchTo: { window: { zh: "5h" } } }) } })).el("switchHint").hidden, true);
 });
 
-test("the dashboard shows an update tag next to the title only when a newer version was published", async () => {
-  // 没有新版本（字段缺失、为空）：标签不显示
+test("the dashboard offers an update button next to the title only when a newer version was published", async () => {
+  // 没有新版本（字段缺失、为空）：不显示
   for (const none of [undefined, null, {}, { version: "" }]) {
     const page = await renderDashboard({ tools: { snapshot, quota: quotaWith({ updateTo: none, currentVersion: "1.1.0" }) } });
     assert.equal(page.el("updateTag").hidden, true, JSON.stringify(none));
@@ -287,17 +362,359 @@ test("the dashboard shows an update tag next to the title only when a newer vers
   }
   const page = await renderDashboard({ tools: { snapshot, quota: quotaWith({ updateTo: { version: "1.2.0" }, currentVersion: "1.1.0" }) } });
   assert.equal(page.el("updateTag").hidden, false);
-  assert.equal(page.text("updateTag"), "有新版本 1.2.0");
-  assert.equal(page.el("updateTag").title, "插件不会自己安装更新。打开 设置 → 插件，点「更新」后重启 ZCode。 当前版本 1.1.0");
-  // 标签的样式类写在静态 HTML 里（假 DOM 不解析 HTML，所以直接核对源码）：默认隐藏，免得没查到之前闪一下
-  assert.match(html, /<span id="updateTag" class="chip update" role="status" hidden><\/span>/);
+  assert.equal(page.text("updateTag"), "更新到 1.2.0");
+  assert.equal(page.el("updateTag").className, "chip update");
+  assert.equal(page.el("updateTag").title, "点一下就更新：由 ZCode 自带的更新命令下载并安装，装完需要重启 ZCode。 也可以到 设置 → 插件 里点「更新」。 当前版本 1.1.0");
+  // 它在静态 HTML 里是个按钮，默认隐藏，免得没查到之前闪一下（假 DOM 不解析 HTML，所以直接核对源码）
+  assert.match(html, /<button id="updateTag" class="chip update" type="button" hidden><\/button>/);
   // 版本号里的 HTML 不被执行（它来自远端的清单）
   const hostile = await renderDashboard({ tools: { snapshot, quota: quotaWith({ updateTo: { version: "<img src=x onerror=alert(1)>" }, currentVersion: "1.1.0" }) } });
-  assert.equal(page.find("updateTag", (node) => node.tagName === "IMG").length, 0);
+  assert.equal(hostile.find("updateTag", (node) => node.tagName === "IMG").length, 0);
+  assert.equal(hostile.text("updateTag"), "更新到 <img src=x onerror=alert(1)>");
   const english = await renderDashboard({ tools: { snapshot: { ...snapshot, locale: "en" }, quota: quotaWith({ updateTo: { version: "1.2.0" }, currentVersion: "1.1.0" }) }, locale: "en-US" });
-  assert.equal(english.text("updateTag"), "Update available 1.2.0");
+  assert.equal(english.text("updateTag"), "Update to 1.2.0");
   // 样式：标签有自己的 display 规则，hidden 属性要单独写一条才生效
   assert.match(html, /\.chip\.update\[hidden\]\s*\{\s*display:\s*none;/);
+});
+
+test("clicking the update button calls the extension's update tool once, then shows that a restart is needed", async () => {
+  const calls = [];
+  let state = { updateTo: { version: "1.2.0" }, currentVersion: "1.1.0" };
+  const page = await renderDashboard({ tools: { snapshot, quota: () => quotaWith(state), update: async () => {
+    calls.push(1);
+    state = { updatedTo: { version: "1.2.0" }, updateTo: null, currentVersion: "1.1.0" };
+    return { ok: true, version: "1.2.0", previousVersion: "1.1.0", changed: true, restartNeeded: true };
+  } } });
+  await page.el("updateTag").click();
+  await flush();
+  assert.equal(calls.length, 1);
+  // 调用的是不带入参的 update（返回值来自另一个上下文，按字段比）
+  assert.deepEqual(page.named("update").map((call) => [call.name, Object.keys(call.input).length]), [["update", 0]]);
+  // 更新过之后：按钮位置改成「已更新到」，悬停说明要重启；再点不再调用
+  assert.equal(page.text("updateTag"), "已更新到 1.2.0");
+  assert.equal(page.el("updateTag").title, "重启 ZCode（完全退出再打开）后生效；重启之前运行的还是旧版本。 当前版本 1.1.0");
+  await page.el("updateTag").click();
+  await flush();
+  assert.equal(calls.length, 1);
+  const english = await renderDashboard({ tools: { snapshot: { ...snapshot, locale: "en" }, quota: () => quotaWith({ updatedTo: { version: "1.2.0" }, currentVersion: "1.1.0" }), update: async () => ({ ok: true }) }, locale: "en-US" });
+  assert.equal(english.text("updateTag"), "Updated to 1.2.0");
+  // 没有新版本时点它不调用
+  const none = await renderDashboard({ tools: { snapshot, quota, update: async () => { calls.push(1); } } });
+  await none.el("updateTag").click();
+  await flush();
+  assert.equal(calls.length, 1);
+});
+
+test("a failed update turns the button into a retry, states ZCode's reason on its own line and survives the next reading", async () => {
+  const reason = "plugin_archive_fetch_failed: Failed to materialize public GitHub plugin source archive https://github.com/hungry-tacoo/zcode-usage-meter.git: fetch failed";
+  let outcome = { ok: false, error: "failed", detail: reason, restartNeeded: false };
+  const page = await renderDashboard({ tools: { snapshot, quota: quotaWith({ updateTo: { version: "1.2.0" }, currentVersion: "1.1.0" }), update: async () => outcome } });
+  assert.equal(page.el("updateNote").hidden, true);
+  await page.el("updateTag").click();
+  await flush();
+  // 按钮本身保持短（胶囊放不下长文字，会挤成多行的大圆泡）；原因整行放在标题下面
+  assert.equal(page.text("updateTag"), "更新失败 · 点此重试");
+  assert.equal(page.el("updateTag").className, "chip bad");
+  assert.equal(page.el("updateTag").title, "也可以到 设置 → 插件 里点「更新」。");
+  assert.equal(page.text("updateNote"), "原因：" + reason);
+  assert.equal(page.el("updateNote").hidden, false);
+  // 面板每 2 秒读一次数据：失败信息不会被冲掉
+  await page.retick();
+  await flush();
+  assert.equal(page.text("updateTag"), "更新失败 · 点此重试");
+  assert.equal(page.text("updateNote"), "原因：" + reason);
+  // 原因来自扩展端，一律当文字
+  outcome = { ok: false, error: "failed", detail: "<img src=x onerror=alert(1)>" };
+  await page.el("updateTag").click();
+  await flush();
+  assert.equal(page.find("updateNote", (node) => node.tagName === "IMG").length, 0);
+  assert.equal(page.text("updateNote"), "原因：<img src=x onerror=alert(1)>");
+  // 扩展端没给详细原因（只有错误码）时写错误码；failed 本身没有信息量，不写
+  outcome = { ok: false, error: "cli-not-found", restartNeeded: false };
+  await page.el("updateTag").click();
+  await flush();
+  assert.equal(page.text("updateNote"), "原因：cli-not-found");
+  outcome = { ok: false, error: "failed", restartNeeded: false };
+  await page.el("updateTag").click();
+  await flush();
+  assert.equal(page.el("updateNote").hidden, true);
+  assert.equal(page.text("updateTag"), "更新失败 · 点此重试");
+  // 再点一次重试成功：额度工具这时报告已更新，失败信息清掉
+  outcome = { ok: true, version: "1.2.0", restartNeeded: true };
+  await page.el("updateTag").click();
+  await flush();
+  // 这里的额度工具桩仍然说有新版本：按钮回到「更新到」，原因行收起
+  assert.equal(page.text("updateTag"), "更新到 1.2.0");
+  assert.equal(page.el("updateTag").className, "chip update");
+  assert.equal(page.el("updateNote").hidden, true);
+  // 原因行的样式写在静态 HTML 里：独占一行、hidden 时整体不显示
+  assert.match(html, /<div id="updateNote" role="alert" hidden><\/div>/);
+  assert.match(html, /#updateNote\[hidden\]\s*\{\s*display:\s*none;/);
+});
+
+test("while the update runs the button says so and ignores further clicks", async () => {
+  let release;
+  let calls = 0;
+  const page = await renderDashboard({ tools: { snapshot, quota: quotaWith({ updateTo: { version: "1.2.0" } }), update: () => { calls++; return new Promise((resolve) => { release = resolve; }); } } });
+  const click = page.el("updateTag").click();
+  await flush();
+  assert.equal(page.text("updateTag"), "正在更新…");
+  // 扩展端自己报的「正在更新」（面板重新打开时）也是这句
+  const busy = await renderDashboard({ tools: { snapshot, quota: quotaWith({ updateTo: { version: "1.2.0" }, updateBusy: true }) } });
+  assert.equal(busy.text("updateTag"), "正在更新…");
+  await page.el("updateTag").click();
+  await flush();
+  assert.equal(calls, 1);
+  release({ ok: false, error: "failed", restartNeeded: false });
+  await click;
+  await flush();
+  assert.equal(page.text("updateTag"), "更新失败 · 点此重试");
+});
+
+test("an update tool the loaded extension does not know asks for a restart", async () => {
+  // 面板页面每次打开都读磁盘上的最新版，扩展模块要重启 ZCode 才重新加载：插件文件已经更新、还没重启时会走到这里
+  const page = await renderDashboard({ tools: { snapshot, quota: quotaWith({ updateTo: { version: "1.2.0" } }) } });
+  await page.el("updateTag").click();
+  await flush();
+  assert.equal(page.text("updateTag"), "更新失败 · 点此重试");
+  assert.equal(page.text("updateNote"), "原因：插件已更新：请完全退出并重启 ZCode 后再试");
+});
+
+test("gauges carry no estimate and no sparkline; trend data sent by an older loaded extension is simply ignored", async () => {
+  // 「还能用多久」与走势小柱子已删掉。插件文件更新、ZCode 还没重启时，旧的扩展模块仍会在返回里带 trends：新页面不加任何东西
+  const trends = [{ source: "glm-plan@cfe60f39", windows: [
+    { key: "本周", history: [0.1, 0.09, 0.08], forecast: { beforeReset: true, etaMs: 35 * 60_000, resetInMs: 2 * 3_600_000 } },
+  ] }];
+  const page = await renderDashboard({ tools: { snapshot, quota: quotaWith({ trends }) } });
+  const week = gauges(cards(page)[2])[1];
+  assert.equal(week.findAll((node) => /^eta/.test(node.className) || node.className === "spark mini").length, 0);
+  assert.equal(week.textContent, "3%剩余本周 · 重置 2d 3h");
+});
+
+test("gauges show the credits left, the binding window is spelled out, and today's usage is listed", async () => {
+  const resetIn = 5 * day + 4 * hour;
+  const spent = { ok: true, source: "glm-plan@seat", label: "BigModel Coding Plan", kind: "quota", fetchedAt: now, display: { zh: "x", en: "x" }, windows: [
+    { ...window("5小时", "5-hour", 1, null, 35000), remaining: 35000, unit: "credits" },
+    { ...window("本周", "weekly", 0, resetIn, 155000), remaining: 0, unit: "credits", resetAt: Date.now() + resetIn },
+  ] };
+  const used = { ok: true, source: "glm-plan@used", label: "With usage", kind: "quota", fetchedAt: now, display: { zh: "x", en: "x" }, todayUsed: { credits: 4.06, unit: "credits" }, windows: [
+    { ...window("总积分", "Total credits", 0.14, null, 3100), remaining: 326.79, unit: "credits" },
+  ] };
+  const page = await renderDashboard({ tools: { snapshot, quota: quotaWith({ results: [spent, used] }) } });
+  const [card, usage] = cards(page);
+  // 只看百分比不够直观：每个仪表下写「剩余 / 总量 积分」
+  assert.deepEqual(gauges(card).map((gauge) => gauge.findAll((node) => node.className === "amount")[0].textContent), ["35,000 / 35,000 积分", "0 / 155,000 积分"]);
+  // 某个窗口用完、别的窗口还有：说清楚卡住的是用完的那个，其余的在它重置前用不上（GLM 的本周额度 0% 时 5 小时额度照样显示 100%）
+  assert.equal(card.findAll((node) => node.className === "binding")[0].textContent, "「本周」已用完（5d 4h 后重置）：在那之前，「5小时」的额度也用不上。");
+  // 只有一个窗口、或者没有用完的窗口：没有这句说明
+  assert.equal(usage.findAll((node) => node.className === "binding").length, 0);
+  assert.equal(gauges(usage)[0].findAll((node) => node.className === "amount")[0].textContent, "326.79 / 3,100 积分");
+  // 网关按天记了用量的来源：今日已用
+  assert.equal(usage.findAll((node) => node.className === "today")[0].textContent, "今日已用 4.06 积分");
+  assert.equal(card.findAll((node) => node.className === "today").length, 0);
+  // 圆环上还显示得出数字（剩 0.4%）时不说「已用完」：这句说明只在圆环显示「0%」时出现，免得文字和数字互相矛盾
+  const nearly = await renderDashboard({ tools: { snapshot, quota: quotaWith({ results: [{ ...spent, windows: [spent.windows[0], { ...spent.windows[1], percentRemaining: 0.004, remaining: 620 }] }] }) } });
+  assert.equal(cards(nearly)[0].findAll((node) => node.className === "binding").length, 0);
+  // 英文
+  const english = await renderDashboard({ tools: { snapshot: { ...snapshot, locale: "en" }, quota: quotaWith({ results: [spent, { ...used, todayUsed: { credits: 4.06, unit: "credits" } }] }) }, locale: "en-US" });
+  const [cardEn, usageEn] = cards(english);
+  assert.equal(cardEn.findAll((node) => node.className === "binding")[0].textContent, '"weekly" is used up (resets in 5d 4h) — until then, "5-hour" cannot be used either.');
+  assert.equal(usageEn.findAll((node) => node.className === "today")[0].textContent, "Used today 4.06 credits");
+});
+
+test("pool rows lead with the credits left and flag the credits expiring soon", async () => {
+  const page = await renderDashboard({ tools: { snapshot, quota: quotaWith({ results: [{ ok: true, source: "magpie@a1b2c3d4", label: "WorkBuddy · A", kind: "quota", fetchedAt: now, display: { zh: "x", en: "x" },
+    windows: [window("总积分", "Total credits", 0.105, null, 3100)],
+    pools: [
+      { label: { zh: "基础积分", en: "Base credits" }, expiringSoon: false, parts: { zh: ["0 / 500", "1d 9h 后重置"], en: ["0 / 500", "resets in 1d 9h"] } },
+      { label: { zh: "加量积分", en: "Extra credits" }, expiringSoon: true, parts: { zh: ["326.79 / 2,600", "不重置", "最早 26.79 积分 24d 20h 后到期"], en: ["326.79 / 2,600", "no reset", "26.79 credits expire in 24d 20h"] } },
+    ], breakdown: { zh: "不该出现的一句话", en: "…" } }] }) } });
+  const rows = cards(page)[0].findAll((node) => node.className === "pool");
+  // 项与项之间用逗号：窄格里换行后行尾带逗号是自然的中文排版，「·」留在行首或行尾则很别扭
+  assert.deepEqual(rows.map((row) => row.textContent), ["基础积分 0 / 500，1d 9h 后重置", "加量积分 326.79 / 2,600，不重置，最早 26.79 积分 24d 20h 后到期"]);
+  // 快到期的这一项用警示色；别的项不用
+  assert.deepEqual(rows.map((row) => row.findAll((node) => node.classList.contains("tight")).map((node) => node.textContent)), [[], ["最早 26.79 积分 24d 20h 后到期"]]);
+  // 有池子行就不再写 breakdown 那句话
+  assert.doesNotMatch(cards(page)[0].textContent, /不该出现/);
+});
+
+test("credits that never reset are drawn as a big number with the pools under it, not as a percentage ring", async () => {
+  // WorkBuddy 的积分是存量：总量是把规则不同的池子加起来的，「10.5%」不是任何一个周期的 10.5%。要的是数量
+  const stock = (user, remaining, used) => ({ ok: true, source: `magpie@${user}`, label: `WorkBuddy · ${user}`, kind: "quota", fetchedAt: now, display: { zh: `${remaining} 积分`, en: `${remaining} credits` },
+    upstream: { id: "workbuddy", label: "WorkBuddy" }, account: user, todayUsed: used == null ? null : { credits: used, unit: "credits" },
+    windows: [{ ...window("总积分", "Total credits", remaining / 3300, null, 3300), remaining, unit: "credits", stock: true }],
+    pools: [
+      { label: { zh: "基础积分", en: "Base credits" }, expiringSoon: false, parts: { zh: ["0 / 500", "1d 9h 后重置"], en: ["0 / 500", "resets in 1d 9h"] } },
+      { label: { zh: "加量积分", en: "Extra credits" }, expiringSoon: false, parts: { zh: [`${remaining} / 2,800`, "不重置"], en: [`${remaining} / 2,800`, "no reset"] } },
+    ] });
+  const trae = { ok: true, source: "magpie@trae", label: "Trae CN · 无问西东", kind: "quota", fetchedAt: now, display: { zh: "积分余47%", en: "Credits 47% left" }, windows: [window("积分", "Credits", 0.47, 2 * hour, 2200)], upstream: { id: "trae-cn", label: "Trae CN" }, account: "无问西东" };
+  const page = await renderDashboard({ tools: { snapshot, quota: quotaWith({ results: [stock("188****7850", 326.79, 4.06), stock("DeR", 471, 0), trae] }) } });
+  const list = cards(page);
+  const cells = list[0].findAll((node) => node.classList.contains("account"));
+  // 没有百分比圆环；大字是剩余积分数，说明一行写单位和今日已用（今天没用过就是 0，也写）
+  assert.deepEqual(cells.map((cell) => gauges(cell).length), [0, 0]);
+  assert.deepEqual(cells.map((cell) => cell.findAll((node) => node.classList.contains("stock"))[0].textContent), ["326.79积分 · 今日已用 4.06", "471积分 · 今日已用 0"]);
+  // 悬停大字看总数；池子行照旧
+  assert.equal(cells[0].findAll((node) => node.tagName === "B" && node.className === "")[0].title, "共 326.79 / 3,300 积分");
+  assert.deepEqual(cells[0].findAll((node) => node.className === "pool").map((row) => row.textContent), ["基础积分 0 / 500，1d 9h 后重置", "加量积分 326.79 / 2,800，不重置"]);
+  // 按周期重置的额度（Trae）不受影响：照旧是圆环加百分比
+  assert.deepEqual([gauges(list[1]).length, list[1].findAll((node) => node.classList.contains("stock")).length], [1, 0]);
+  // 英文
+  const english = await renderDashboard({ tools: { snapshot: { ...snapshot, locale: "en" }, quota: quotaWith({ results: [stock("188****7850", 326.79, 4.06)] }) }, locale: "en-US" });
+  assert.equal(cards(english)[0].findAll((node) => node.classList.contains("stock"))[0].textContent, "326.79credits · Used today 4.06");
+  // 网关没给数量：说不出数量，退回圆环
+  const bare = await renderDashboard({ tools: { snapshot, quota: quotaWith({ results: [{ ...stock("A", 115, null), windows: [{ ...window("总积分", "Total credits", 0.035, null, 3300), stock: true }] }] }) } });
+  assert.equal(gauges(cards(bare)[0]).length, 1);
+  // 数字太长（上万、带小数）时缩小字号，账号格子只有一百多像素宽
+  const sized = async (value) => cards(await renderDashboard({ tools: { snapshot, quota: quotaWith({ results: [stock("A", value, null)] }) } }))[0].findAll((node) => node.tagName === "B")[0].className;
+  assert.deepEqual([await sized(471), await sized(123456.789), await sized(12345678.9)], ["", "long", "xlong"]);
+});
+
+test("cards of accounts the gateway reads for the plugin say how old the reading is once it is over ten minutes", async () => {
+  // 经 magpie 的数字是网关替上游读的，网关什么时候重新读由它自己安排：超过 10 分钟就写明，不然「今日已用 4.06」可能是很久以前的数
+  const viaGateway = (source, minutes) => ({ ok: true, source, label: "WorkBuddy · A", kind: "quota", fetchedAt: now, readAt: Date.now() - minutes * 60_000, display: { zh: "x", en: "x" },
+    windows: [{ ...window("总积分", "Total credits", 0.5, null, 3100), remaining: 1550, unit: "credits", stock: true }] });
+  const own = { ok: true, source: "glm-plan@seat", label: "BigModel Coding Plan", kind: "quota", fetchedAt: now, display: { zh: "x", en: "x" }, windows: [window("5小时", "5-hour", 0.5, null, 35000)] };
+  const results = [viaGateway("magpie@a", 9), viaGateway("magpie@b", 55), viaGateway("magpie@c", 130), own];
+  const texts = (page) => cards(page).map((card) => card.findAll((node) => node.className === "freshness").map((node) => node.textContent).join("|"));
+  // 9 分钟：不写；55 分钟；2 小时（四舍五入到小时）；插件自己查的来源没有这个字段：不写
+  assert.deepEqual(texts(await renderDashboard({ tools: { snapshot, quota: quotaWith({ results }) } })), ["", "magpie 55 分钟前读取", "magpie 2 小时前读取", ""]);
+  assert.deepEqual(texts(await renderDashboard({ tools: { snapshot: { ...snapshot, locale: "en" }, quota: quotaWith({ results }) }, locale: "en-US" })), ["", "read by magpie 55 min ago", "read by magpie 2 h ago", ""]);
+  // 同一上游的账号并成一张卡片时：一次读取的时间只在卡片底部写一次，不在每个账号格子里重复
+  const merged = await renderDashboard({ tools: { snapshot, quota: quotaWith({ results: [
+    { ...viaGateway("magpie@x", 55), upstream: { id: "workbuddy", label: "WorkBuddy" }, account: "188****7850" },
+    { ...viaGateway("magpie@y", 55), upstream: { id: "workbuddy", label: "WorkBuddy" }, account: "DeR" },
+  ] }) } });
+  assert.deepEqual([cards(merged)[0].findAll((node) => node.className === "freshness").length, texts(merged)], [1, ["magpie 55 分钟前读取"]]);
+});
+
+test("the reload-keys button re-reads the keys configured in ZCode and reports the outcome; an automatic reload is announced", async () => {
+  let outcome = { reloaded: true, changed: true, sources: 5 };
+  const page = await renderDashboard({ tools: { snapshot, quota, reloadKeys: () => outcome } });
+  // 按钮在标题栏里，文字走 data-i18n（假 DOM 不解析静态 HTML，所以查标记）；Token 面板（伴生插件）里不显示
+  assert.match(html, /<button id="reloadKeys" class="chip" type="button" data-full data-i18n="reloadKeys" title="[^"]+">重新读取 Key<\/button>/);
+  assert.equal(page.text("status"), "实时");
+  await page.el("reloadKeys").click();
+  await flush();
+  assert.equal(page.named("reloadKeys").length, 1);
+  assert.equal(page.text("status"), "已重新读取：已换成新的 Key · 5 个来源");
+  // 结果在状态条上停留几秒：紧接着的刷新不会把它冲回「实时」
+  await page.retick();
+  await flush();
+  assert.equal(page.text("status"), "已重新读取：已换成新的 Key · 5 个来源");
+  outcome = { reloaded: true, changed: false, sources: 5 };
+  await page.el("reloadKeys").click();
+  await flush();
+  assert.equal(page.text("status"), "已重新读取：Key 没有变化 · 5 个来源");
+  // 工具不存在（面板页面已是新版、扩展模块还是旧的）：照惯例提示重启
+  const stale = await renderDashboard({ tools: { snapshot, quota } });
+  await stale.el("reloadKeys").click();
+  await flush();
+  assert.equal(stale.text("status"), "插件已更新：请完全退出并重启 ZCode 后再试");
+  // 扩展端自己发现 ZCode 里的 Key 变了并重新读取：状态条上说一声
+  const auto = await renderDashboard({ tools: { snapshot, quota: () => quotaWith({ keysChangedAt: Date.now() }) } });
+  assert.equal(auto.text("status"), "检测到 ZCode 里的 Key 有变化，已自动重新读取");
+  // 很久以前的自动重新读取不翻旧账
+  const old = await renderDashboard({ tools: { snapshot, quota: () => quotaWith({ keysChangedAt: Date.now() - 60 * 60_000 }) } });
+  assert.equal(old.text("status"), "实时");
+});
+
+test("the panel lists configured providers without a card, with the reason and, for AccessKey sources, the steps", async () => {
+  const unlisted = [
+    { providerId: "magpie", name: "magpie", current: true, reason: "local-gateway", host: "127.0.0.1" },
+    { providerId: "qwen-alibaba-model-studio-cn", name: "阿里云百炼（中国）", current: false, reason: "needs-access-key", source: "aliyun" },
+    { providerId: "locked", name: "<img src=x onerror=alert(1)>", current: false, reason: "encrypted-key", source: "glm-plan" },
+    { providerId: "bare", name: null, current: false, reason: "no-key", source: "deepseek" },
+    { providerId: "kimi", name: "Kimi", current: false, reason: "no-source", host: "api.moonshot.cn" },
+    { providerId: "odd", name: "Odd", current: false, reason: "something-new" },
+  ];
+  const page = await renderDashboard({ tools: { snapshot, quota: quotaWith({ unlisted }) } });
+  const box = page.el("unlisted");
+  assert.equal(box.hidden, false);
+  const text = page.text("unlisted");
+  // 标题、说明，然后逐个：名字、id、（当前会话在用）、原因；本地网关带上地址
+  assert.ok(text.startsWith("没显示出来的 providerZCode 里配置过、上面却没有卡片的 provider，以及原因：magpie当前会话在用本地网关：没有查它上游额度的办法（如果它是 magpie，把这个 provider 的 id 或模板名设成 magpie 就能显示）（127.0.0.1）"), text);
+  assert.match(text, /阿里云百炼（中国）qwen-alibaba-model-studio-cn要查这个来源的余额，需要另填一对 AccessKey怎么做/);
+  // 只有需要 AccessKey 的那一种带做法（三步）；最后一步写明不要用主账号的 AccessKey
+  const lists = box.findAll((node) => node.tagName === "OL");
+  assert.equal(lists.length, 1);
+  assert.deepEqual(lists[0].findAll((node) => node.tagName === "LI").map((node) => node.textContent), [
+    "阿里云控制台 → RAM 访问控制 → 用户 → 创建用户，访问方式只勾「OpenAPI 调用访问」，记下 AccessKey ID 和 Secret（Secret 只显示这一次）",
+    "回到用户列表 → 这个用户 → 添加权限 → 系统策略 AliyunBSSReadOnlyAccess（只读访问费用中心）",
+    "在下方「手动配置」里填入 AccessKey ID 和 Secret 后保存。不要用主账号的 AccessKey",
+  ]);
+  assert.match(text, /这个 provider 的 Key 是加密保存的，插件读不到：在下方「手动配置」里填一次即可/);
+  assert.match(text, /bare这个 provider 没有配置 Key/);
+  assert.match(text, /Kimikimi这个 provider 没有对应的额度接口（暂不支持）（api\.moonshot\.cn）/);
+  // 扩展端给了认不出的原因：按「没有对应的额度接口」处理
+  assert.match(text, /Oddodd这个 provider 没有对应的额度接口（暂不支持）/);
+  // 名字是用户起的 provider 名字，一律当文字
+  assert.equal(box.findAll((node) => node.tagName === "IMG").length, 0);
+  assert.match(text, /<img src=x onerror=alert\(1\)>/);
+  // 没有这样的 provider：整段不显示；一张卡片都没有时也照样说明原因
+  assert.equal((await renderDashboard({ tools: { snapshot, quota } })).el("unlisted").hidden, true);
+  assert.equal((await renderDashboard({ tools: { snapshot, quota } })).text("unlisted"), "");
+  const onlyUnlisted = await renderDashboard({ tools: { snapshot, quota: { results: [], currentSource: null, providerKnown: false, unlisted: unlisted.slice(0, 1) } } });
+  assert.match(onlyUnlisted.text("unlisted"), /magpie当前会话在用本地网关/);
+  const english = await renderDashboard({ tools: { snapshot: { ...snapshot, locale: "en" }, quota: quotaWith({ unlisted: unlisted.slice(1, 2) }) }, locale: "en-US" });
+  assert.match(english.text("unlisted"), /Providers that are not shownProviders configured in ZCode that have no card above, and why — 阿里云百炼（中国）qwen-alibaba-model-studio-cnshowing this source needs a separate AccessKey pairHow to do it/);
+});
+
+test("balance cards show today's spend by model when the source reports it", async () => {
+  const bailian = { ok: true, source: "aliyun", label: "阿里云百炼", kind: "balance", fetchedAt: now, display: { zh: "代金券 ¥294.34", en: "Voucher ¥294.34" },
+    detail: { zh: "代金券 ¥294.34（现金 ¥0.00 · 信控 ¥0.00 · 2027-12-19 到期 · 今日 ¥5.49 · 本月 ¥5.66）", en: "Voucher ¥294.34 (cash ¥0.00 · credit ¥0.00 · expires 2027-12-19 · today ¥5.49 · this month ¥5.66)" },
+    balance: { currency: "CNY", total: 0, cash: 0, credit: 0, voucher: 294.34, spend: { today: 5.49, month: 5.66, truncated: false, models: [
+      { model: "qwen3.8-max", amount: 3.9 }, { model: "deepseek-v4.1-flash-1214", amount: 0.17 }, { model: null, amount: 1 }, { model: "<img src=x onerror=alert(1)>", amount: 0.4 }, { model: "tiny", amount: 0.02 },
+    ] } } };
+  const page = await renderDashboard({ tools: { snapshot, quota: quotaWith({ results: [bailian] }) } });
+  const card = cards(page)[0];
+  // 金额行照旧来自 detail；下面多一行按模型的今日消费：最多的三个，其余合并计数；拆不出模型名的写「其它」
+  assert.match(card.textContent, /^阿里云百炼隐藏代金券 ¥294\.34现金 ¥0\.00 · 信控 ¥0\.00 · 2027-12-19 到期 · 今日 ¥5\.49 · 本月 ¥5\.66今日按模型：qwen3\.8-max ¥3\.90 · deepseek-v4\.1-flash-1214 ¥0\.17 · 其它 ¥1\.00 等 2 个$/);
+  assert.equal(card.findAll((node) => node.tagName === "IMG").length, 0);
+  // 不超过三个：不写「等 N 个」
+  const few = await renderDashboard({ tools: { snapshot, quota: quotaWith({ results: [{ ...bailian, balance: { ...bailian.balance, spend: { ...bailian.balance.spend, models: bailian.balance.spend.models.slice(0, 2) } } }] }) } });
+  assert.match(cards(few)[0].textContent, /今日按模型：qwen3\.8-max ¥3\.90 · deepseek-v4\.1-flash-1214 ¥0\.17$/);
+  const english = await renderDashboard({ tools: { snapshot: { ...snapshot, locale: "en" }, quota: quotaWith({ results: [bailian] }) }, locale: "en-US" });
+  assert.match(cards(english)[0].textContent, /Today by model — qwen3\.8-max ¥3\.90 · deepseek-v4\.1-flash-1214 ¥0\.17 · other ¥1\.00 and 2 more$/);
+});
+
+test("balance cards turn orange under the low-balance line and red at zero; GLM cards say whether it is peak time", async () => {
+  const deepseek = quota.results[0];
+  const page = await renderDashboard({ tools: { snapshot, quota: quotaWith({ glmPeak: true, results: [
+    { ...deepseek, level: "low" },
+    { ...deepseek, source: "deepseek@00000000", label: "DeepSeek 2", display: { zh: "¥0.00", en: "¥0.00" }, level: "empty" },
+    { ...deepseek, source: "deepseek@11111111", label: "DeepSeek 3", level: null },
+    quota.results[1],
+  ] }) } });
+  const money = (card) => card.findAll((node) => node.classList.contains("money"))[0];
+  // 级别来自扩展端（按用户的提醒线算的）：low 变橙、empty 变红，其余照旧；级别不对（旧版扩展给的别的值）按没有处理
+  assert.deepEqual(cards(page).map((card) => money(card)?.className), ["money low", "money empty", "money", undefined]);
+  assert.deepEqual(cards(page).slice(0, 3).map((card) => money(card).findAll((node) => node.tagName === "B")[0].title ?? ""),
+    ["余额已低于插件设置里的「余额提醒线」", "余额已是 0", ""]);
+  // GLM 席位的卡片标题旁标出高峰时段；其它来源不标
+  const glm = cards(page)[3];
+  assert.equal(cardName(glm), "BigModel Coding Plan 2");
+  assert.deepEqual(glm.findAll((node) => node.classList.contains("tag")).map((node) => [node.className, node.textContent, node.title]),
+    [["tag peak", "全价", "GLM Coding Plan 的高峰时段是工作日 14:00–18:00（北京时间）：此时按全价扣积分，其余时段按 5 折。个人版与团队版相同。"]]);
+  const glmCard = (page) => cards(page).find((card) => cardName(card) === "BigModel Coding Plan 2");
+  const off = await renderDashboard({ tools: { snapshot, quota: quotaWith({ glmPeak: false }) } });
+  assert.deepEqual(glmCard(off).findAll((node) => node.classList.contains("tag")).map((node) => [node.className, node.textContent]), [["tag offpeak", "5 折"]]);
+  const english = await renderDashboard({ tools: { snapshot: { ...snapshot, locale: "en" }, quota: quotaWith({ glmPeak: true }) }, locale: "en-US" });
+  assert.deepEqual(glmCard(english).findAll((node) => node.classList.contains("tag")).map((node) => node.textContent), ["Full price"]);
+  // 扩展端没说是不是高峰（旧版扩展）：不标
+  const plain = await renderDashboard({ tools: { snapshot, quota } });
+  assert.equal(cards(plain).some((card) => card.findAll((node) => /peak/.test(node.className)).length > 0), false);
+});
+
+test("the header names the current seat and model when the snapshot has them", async () => {
+  const page = await renderDashboard({ tools: { snapshot: { ...snapshot, seat: "BigModel Coding Plan 2", model: "glm-5.4" }, quota } });
+  assert.equal(page.text("session"), "BigModel Coding Plan 2 · glm-5.4");
+  // 悬停仍能看到完整的会话 id
+  assert.equal(page.el("session").title, snapshot.sessionId);
+  // 只知道其中一个：只显示它；都不知道：退回会话 id（伴生插件的快照没有这两项）
+  assert.equal((await renderDashboard({ tools: { snapshot: { ...snapshot, seat: null, model: "glm-5.4" }, quota } })).text("session"), "glm-5.4");
+  assert.equal((await renderDashboard({ tools: { snapshot: { ...snapshot, seat: "Seat", model: null }, quota } })).text("session"), "Seat");
+  assert.equal((await renderDashboard({ tools: { snapshot, quota } })).text("session"), snapshot.sessionId.slice(0, 20) + "…");
 });
 
 test("an update that shows up between two identical quota readings is still displayed", async () => {
@@ -309,7 +726,7 @@ test("an update that shows up between two identical quota readings is still disp
   await page.retick();
   await flush();
   assert.equal(page.el("updateTag").hidden, false);
-  assert.equal(page.text("updateTag"), "有新版本 1.2.0");
+  assert.equal(page.text("updateTag"), "更新到 1.2.0");
   // 额度卡片没有被重建（数据没变）
   const firstCard = cards(page)[0];
   await page.retick();
@@ -511,7 +928,7 @@ test("every label the page uses exists in both languages, with no dead copy", ()
 test("the settings form takes every label and placeholder from the copy table", () => {
   const form = /<form id="settings"[\s\S]*?<\/form>/.exec(html)[0];
   const labels = [...form.matchAll(/<label>(.*?)<\/label>/g)].map((match) => match[1]);
-  assert.equal(labels.length, 4);
+  assert.equal(labels.length, 6);
   for (const label of labels) assert.match(label, /^<span data-i18n="\w+">[^<]+<\/span><input /, label);
   assert.match(form, /<input type="text" name="dataRoot" data-i18n-placeholder="dataRootPlaceholder"/);
   // 脚本里不再有写死的中英文分支（单位、「个」「无」这类小词也从文案表取）

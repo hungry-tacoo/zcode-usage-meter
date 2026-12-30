@@ -1,5 +1,5 @@
 // 检查有没有新版本：只读、只发一个 GET、查不到就安静跳过。
-// 只提醒，不安装——安装走 ZCode 自己的「插件 → 更新」，插件不去动自己的文件。
+// 检查本身不安装任何东西；安装只在用户点了面板里的「更新」按钮之后发生，走 ZCode 自带的更新命令（见 self-update.mjs）。
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";

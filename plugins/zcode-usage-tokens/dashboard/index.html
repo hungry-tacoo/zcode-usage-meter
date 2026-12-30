@@ -34,6 +34,13 @@
   /* 「有新版本」：用强调色（不是错误色），只是提醒；规则里写了 display，hidden 属性要单独指定才生效 */
   .chip.update { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, transparent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
   .chip.update[hidden] { display: none; }
+  .chip.bad[hidden] { display: none; }
+  /* 标题旁的更新控件是个按钮：外观与标签一致，不带普通按钮的阴影 */
+  button.chip { box-shadow: none; }
+  button.chip:hover { border-color: currentColor; }
+  /* 更新失败的原因：标题下面单独一行，整行宽、正常换行（写进胶囊会挤成一个多行的大圆泡） */
+  #updateNote { flex-basis: 100%; font-size: 12px; line-height: 1.6; color: var(--warn); overflow-wrap: anywhere; }
+  #updateNote[hidden] { display: none; }
   #theme { margin-left: auto; }
   button, input { font: inherit; color: inherit; }
   button { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 5px 12px; cursor: pointer; box-shadow: var(--shadow); }
@@ -41,8 +48,9 @@
   /* ── 数据带：轮数 / 速率 / 首字延迟压成一行小块 ── */
   .kpis { display: flex; flex-wrap: wrap; align-items: center; gap: 0; margin-bottom: 10px; min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 6px 4px; box-shadow: var(--shadow); }
   .kpi, .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; box-shadow: var(--shadow); min-width: 0; }
-  /* KPI 数据带：无框小块，项与项之间用细线分隔；窄屏自动换行，换行后去掉上一行末尾的竖线 */
-  .kpi { flex: 1 1 0; min-width: 104px; background: none; border: 0; box-shadow: none; border-radius: 0; padding: 4px 10px; display: flex; align-items: baseline; justify-content: space-between; gap: 6px; border-left: 1px solid var(--line); }
+  /* KPI 数据带：无框小块，项与项之间用细线分隔；窄屏自动换行，换行后去掉上一行末尾的竖线。
+     各块按内容分配宽度（flex-basis: auto）：数值宽的那块（如「107.6」）自然多占一点，不会把标签挤成「生成…」 */
+  .kpi { flex: 1 1 auto; min-width: 96px; background: none; border: 0; box-shadow: none; border-radius: 0; padding: 4px 8px; display: flex; align-items: baseline; justify-content: space-between; gap: 6px; border-left: 1px solid var(--line); }
   .kpi:first-child { border-left: 0; }
   .kpi .label { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .kpi .value { font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; flex-shrink: 0; }
@@ -86,7 +94,13 @@
   .plan.current { border-color: color-mix(in srgb, var(--accent) 55%, transparent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent), var(--shadow); }
   .plan .head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
   .plan .head strong { font-size: 13px; font-weight: 600; }
-  .plan .head .tag { font-size: 11px; padding: 1px 8px; border-radius: 999px; background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); }
+  .plan .head .tag, .plan .account .tag { font-size: 11px; padding: 1px 8px; border-radius: 999px; background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); white-space: nowrap; }
+  /* GLM 席位的高峰 / 非高峰标签：高峰（全价）橙色，非高峰（5 折）绿色 */
+  .plan .head .tag.peak { background: color-mix(in srgb, var(--warn) 16%, transparent); color: var(--warn); }
+  .plan .head .tag.offpeak { background: color-mix(in srgb, var(--ok) 16%, transparent); color: var(--ok); }
+  /* 卡片很窄时标题自己折行，右上角的「当前」「缓存值」「隐藏」不跟着竖着拆成两行 */
+  .plan .head strong { min-width: 0; overflow-wrap: anywhere; }
+  .plan .head .headRight { flex-shrink: 0; white-space: nowrap; }
   /* 深色主题下蓝色文字在深底上偏暗，标签和数值里的蓝色换成更亮的浅蓝 */
   html:not([data-theme="light"]) { --accent: #7cb0ff; --c-speed: #7cb0ff; --c-latency: #b9a3ff; --c-cache: #4ade80; }
   .plan .head .headRight { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
@@ -96,6 +110,26 @@
   .plan .head .hide:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .plan .head .hide:hover { color: var(--text); }
   .plan .gauges { display: flex; gap: 10px; justify-content: space-around; min-width: 0; }
+  /* 同一上游的多个账号并成一张卡片：卡里每个账号一格（账号名 + 它的仪表）。两个账号在窄面板里也并排（每格最窄 96px，正好放下一个仪表），三个以上才换行 */
+  .plan .accounts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(96px, 100%), 1fr)); gap: 14px 10px; min-width: 0; }
+  .plan .account { min-width: 0; display: flex; flex-direction: column; }
+  .plan .account .who { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 4px 6px; margin-bottom: 8px; font-size: 12px; font-weight: 500; text-align: center; overflow-wrap: anywhere; }
+  /* 格子里的拆分说明与仪表下的说明对齐（居中）；每一项是一个不拆开的小块（见 appendBody），窄了在项与项之间换行 */
+  .plan .account .note, .plan .account .pool { text-align: center; }
+  .plan .note .part, .plan .pool .part, .plan .money .part { display: inline-block; max-width: 100%; vertical-align: top; }
+  /* 余额卡片的拆分行：中文只在空格处换行，各项之间均衡分配 */
+  .plan .money .parts { word-break: keep-all; overflow-wrap: anywhere; text-wrap: balance; }
+  /* 合计之下的各个池子（WorkBuddy 的基础积分、加量积分），一个池子一行：池子名 + 剩余 + 各自的重置或到期；快到期的用警示色。
+     中文只在空格处换行（keep-all）：「最早 26.79 积分 24d 16h 后到期」断成两行时不会把「积分」拆开 */
+  .plan .pools { display: flex; flex-direction: column; gap: 3px; margin-top: 8px; }
+  .plan .pool { font-size: 12px; color: var(--muted); line-height: 1.4; word-break: keep-all; overflow-wrap: anywhere; text-wrap: balance; }
+  .plan .pool b { color: var(--text); font-weight: 500; }
+  .plan .pool .part.tight { color: var(--warn); }
+  /* 仪表下方的积分数（剩余 / 总量）与「今日已用」；窄的时候在空格处换行，不把「积分」两个字拆开 */
+  .gauge .amount { margin-top: 2px; font-size: 11px; color: var(--muted); text-align: center; word-break: keep-all; overflow-wrap: anywhere; }
+  .plan .today { margin-top: 6px; font-size: 12px; color: var(--muted); text-align: center; word-break: keep-all; overflow-wrap: anywhere; }
+  /* 瓶颈说明：某个窗口用完了，其余窗口在它重置前用不上 */
+  .plan .binding { margin-top: 8px; padding: 6px 10px; border-radius: 8px; background: color-mix(in srgb, var(--warn) 10%, transparent); color: var(--warn); font-size: 12px; line-height: 1.5; text-align: center; overflow-wrap: anywhere; }
   .gauge { display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 0; flex: 1 1 0; }
   .gauge .ring { position: relative; width: 84px; height: 84px; }
   .gauge .ring svg { width: 84px; height: 84px; transform: rotate(-90deg); }
@@ -110,7 +144,7 @@
   .gauge .ring .num b.empty { color: var(--bad); }
   .gauge .ring .num small { font-size: 10px; color: var(--muted); margin-top: 2px; }
   /* 仪表下的说明：窗口名 + 重置倒计时。面板窄时允许换行，否则两块说明比各自的位置宽、会撞在一起 */
-  .gauge .cap { font-size: 12px; color: var(--muted); text-align: center; line-height: 1.35; max-width: 100%; overflow-wrap: anywhere; }
+  .gauge .cap { margin-top: auto; font-size: 12px; color: var(--muted); text-align: center; line-height: 1.35; text-wrap: balance; max-width: 100%; overflow-wrap: anywhere; }
   .gauge .cap b { color: var(--text); font-weight: 500; }
   .plan .err { color: var(--warn); font-size: 12px; padding: 6px 0 2px; }
   /* 「建议换席位」提示条：当前席位快用完、另一个席位可换时显示在额度来源顶部。只是一句提示，切换要在模型选择器里手动做。
@@ -123,6 +157,19 @@
   .plan .money { display: flex; align-items: baseline; gap: 10px; padding: 10px 0 12px; flex-wrap: wrap; }
   .plan .money b { font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--c-cache); letter-spacing: -.01em; }
   .plan .money span { font-size: 12px; color: var(--muted); }
+  /* 余额降到用户设的提醒线以内变橙、为 0 变红（级别由扩展端算好放在 result.level；平时是表示余额的绿色） */
+  .plan .money.low b { color: var(--warn); }
+  .plan .money.empty b { color: var(--bad); }
+  /* 积分存量（不会按周期重置的额度）：大字写剩余数量，颜色用普通的文字色——没有「占周期的百分之几」，就不拿颜色暗示好坏。
+     在账号格子里大字和说明上下排、居中；下面的池子行用一条虚线隔开 */
+  .plan .money.stock b { color: var(--text); }
+  /* 存量数字太长（上万、带小数）时缩小字号，账号格子只有一百多像素宽 */
+  .plan .money.stock b.long { font-size: 20px; }
+  .plan .money.stock b.xlong { font-size: 16px; }
+  /* 网关替上游读的数字有多旧：卡片底部一行小字 */
+  .plan .freshness { margin-top: 6px; font-size: 11px; color: var(--muted); text-align: center; white-space: nowrap; }
+  .plan .account .money.stock { flex-direction: column; align-items: center; gap: 2px; padding: 8px 0 4px; }
+  .plan .money.stock + .pools { margin-top: 4px; padding-top: 8px; border-top: 1px dashed var(--line); }
   /* 隐藏后的来源：额度来源底部一小行，点名字逐个恢复，或全部恢复。规则里写了 display，hidden 属性要单独指定才生效 */
   #quotaTop .hiddenbar[hidden] { display: none; }
   #quotaTop .hiddenbar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--line); font-size: 12px; color: var(--muted); }
@@ -131,6 +178,19 @@
   #quotaTop .hiddenbar .restoreAll { border: 0; background: transparent; color: var(--muted); padding: 1px 2px; box-shadow: none; cursor: pointer; font-size: 11px; text-decoration: underline; }
   #quotaTop .hiddenbar .restoreAll:hover { color: var(--text); }
   #quotaTop .empty { color: var(--muted); font-size: 12px; padding: 8px 2px; }
+  /* 来源诊断：额度来源底部一段，列出配置过却没有卡片的 provider 及原因 */
+  #unlisted { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--line); font-size: 12px; }
+  #unlisted[hidden] { display: none; }
+  #unlisted h3 { font-size: 12px; font-weight: 600; color: var(--muted); margin: 0 0 4px; }
+  #unlisted .hint { color: var(--muted); margin: 0 0 6px; }
+  #unlisted .why { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; padding: 3px 0 5px; }
+  #unlisted .why b { font-weight: 600; color: var(--text); }
+  #unlisted .why code { font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+  #unlisted .why .cur { font-size: 10px; padding: 0 7px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent); color: var(--warn); }
+  #unlisted .why span { flex-basis: 100%; color: var(--muted); }
+  #unlisted details { flex-basis: 100%; }
+  #unlisted summary { cursor: pointer; color: var(--accent); }
+  #unlisted ol { margin: 4px 0 0; padding-left: 18px; color: var(--muted); line-height: 1.6; }
   form { display: grid; gap: 8px; }
   /* 手动配置：默认折叠，只露一行标题；点开才看到表单 */
   #manualSettings summary { cursor: pointer; list-style: none; display: flex; align-items: baseline; gap: 10px; padding: 2px 0; user-select: none; }
@@ -156,16 +216,19 @@
 <body>
 <header>
   <h1 id="title" data-i18n="title">用量与额度</h1>
-  <span id="updateTag" class="chip update" role="status" hidden></span>
+  <button id="reloadKeys" class="chip" type="button" data-full data-i18n="reloadKeys" title="重新读取 ZCode 里配置的 Key">重新读取 Key</button>
+  <button id="updateTag" class="chip update" type="button" hidden></button>
   <span id="session" class="muted">—</span>
   <span id="status" class="chip">…</span>
   <button id="theme" type="button" title="切换明暗主题">◐</button>
+  <div id="updateNote" role="alert" hidden></div>
 </header>
 
 <section id="quotaTop" class="panel" data-full>
   <h2 data-i18n="sources">额度来源</h2>
   <div id="switchHint" role="status" hidden></div>
   <div id="plans" class="plans"></div>
+  <div id="unlisted" hidden></div>
   <div id="hiddenBar" class="hiddenbar" hidden></div>
 </section>
 
@@ -205,6 +268,9 @@
         <label><span data-i18n="keyGlm">GLM Coding Plan API Key</span><input type="password" name="bigmodelApiKey" placeholder="open.bigmodel.cn / api.z.ai" /></label>
         <label><span data-i18n="keyDeepseek">DeepSeek API Key（可选覆盖）</span><input type="password" name="deepseekApiKey" /></label>
         <label><span data-i18n="keyOpencode">OpenCode Go API Key（可选覆盖）</span><input type="password" name="opencodeGoApiKey" /></label>
+        <label><span data-i18n="keyAliyunId">阿里云百炼 AccessKey ID（可选）</span><input type="password" name="aliyunAccessKeyId" /></label>
+        <label><span data-i18n="keyAliyunSecret">阿里云百炼 AccessKey Secret（可选）</span><input type="password" name="aliyunAccessKeySecret" /></label>
+        <p class="note" data-i18n="aliyunNote">百炼的模型 Key 查不了余额：要另建一个 RAM 子账号，只授予只读费用中心权限（AliyunBSSReadOnlyAccess），把它的 AccessKey 填在这里。不要填主账号的 AccessKey。Secret 只在本机用于计算签名，不会随请求发出。</p>
         <label><span data-i18n="dataRoot">ZCode 数据目录（可选）</span><input type="text" name="dataRoot" data-i18n-placeholder="dataRootPlaceholder" placeholder="留空自动探测" /></label>
         <div class="row"><button type="submit" data-i18n="save">保存</button><span id="saveState" class="note"></span></div>
         <div class="note" data-i18n="settingsNote">密钥留空保存则保持不变；数据目录留空保存则恢复自动探测。密钥只保存在 ZCode 插件设置里，面板不会回显。</div>
@@ -222,6 +288,8 @@
       sources: "额度来源", settings: "手动配置", settingsHint: "已自动读取 ZCode 里的 Key",
       manualNote: "插件已自动读取 ZCode 里配置的 Key，无需手动填写。只有下面几种情况才需要填：自动读取失败（卡片显示「未配置 Key」，常见于用 OAuth 账号登录、凭据被加密时）、想用另一把 Key 覆盖当前配置、要查的来源没配在 ZCode 里、或 ZCode 数据目录不在默认位置。这里填的 Key 作为一个席位与自动读取的并列显示。",
       keyGlm: "GLM Coding Plan API Key", keyDeepseek: "DeepSeek API Key（可选覆盖）", keyOpencode: "OpenCode Go API Key（可选覆盖）",
+      keyAliyunId: "阿里云百炼 AccessKey ID（可选）", keyAliyunSecret: "阿里云百炼 AccessKey Secret（可选）",
+      aliyunNote: "百炼的模型 Key 查不了余额：要另建一个 RAM 子账号，只授予只读费用中心权限（AliyunBSSReadOnlyAccess），把它的 AccessKey 填在这里。不要填主账号的 AccessKey。Secret 只在本机用于计算签名，不会随请求发出。",
       dataRoot: "ZCode 数据目录（可选）", dataRootPlaceholder: "留空自动探测",
       save: "保存", settingsNote: "密钥留空保存则保持不变；数据目录留空保存则恢复自动探测。密钥只保存在 ZCode 插件设置里，面板不会回显。",
       connecting: "连接中…", live: "实时", offline: "未连接：请在 ZCode 面板中打开", noHost: "当前环境没有 ZCode 面板接口",
@@ -230,14 +298,45 @@
       segments: "本轮步数", peak: "峰值", avg: "均速", elapsed: "本轮耗时", output: "输出", reasoning: "思考", cacheHit: "缓存命中", cacheHitRate: "命中率",
       requests: "步数", input: "输入", total: "合计（输入+输出）", totalWithSubagents: "合计（输入+输出，含子代理）", subagents: "子代理", countUnit: " 个", none: "无",
       noTurn: "本轮尚无已完成的请求", noData: "暂无数据",
-      noKey: "未配置 Key：在下方「手动配置」里填写后保存", failed: "查询失败", cached: "缓存值", resetsIn: "重置", resetsSoon: "即将重置",
+      noKey: "未配置 Key：在下方「手动配置」里填写后保存", noAccessKey: "未配置 AccessKey：在下方「手动配置」里填写后保存（一个只有只读费用中心权限的 RAM 子账号就够了）", failed: "查询失败", cached: "缓存值", resetsIn: "重置", resetsSoon: "即将重置",
       left: "剩余", noSource: "当前 provider 没有对应的额度接口", noQuota: "没有可用的额度来源：请在下方「手动配置」里填写 API Key，或确认对应 provider 已配置明文 Key",
       current: "当前", stepsUnit: "步", tok: "tok",
       hideCard: "隐藏", hideTip: "隐藏这张卡片（可在额度来源底部恢复）",
       hiddenLabel: "已隐藏：", restore: "恢复", restoreAll: "全部恢复",
       allHidden: "所有额度来源都已隐藏，可在下方恢复。",
+      // 积分数、今日已用、瓶颈说明（某个窗口用完后其余窗口在它重置前用不上）、重新读取 Key
+      creditsUnit: "积分", usedToday: "今日已用", poolSep: "，", creditsLeft: "共",
+      bindingOpen: "「", bindingClose: "」", bindingSep: "、", bindingSpent: "已用完", bindingOpenParen: "（", bindingCloseParen: "）", bindingResetsBefore: "", bindingResetsAfter: " 后重置", bindingLead: "：在那之前，", bindingTail: "的额度也用不上。",
+      reloadKeys: "重新读取 Key", reloadKeysTip: "重新读取 ZCode 里配置的 Key：换了 Key 之后点这里，不用重启 ZCode", reloading: "正在重新读取…",
+      reloaded: "已重新读取", reloadedSame: "：Key 没有变化", reloadedChanged: "：已换成新的 Key", reloadedSources: " 个来源", keysChanged: "检测到 ZCode 里的 Key 有变化，已自动重新读取",
+      // 网关替上游读的数字有多旧
+      staleReadBefore: "magpie ", staleReadMin: " 分钟前读取", staleReadHour: " 小时前读取", staleReadTip: "这份数字是 magpie 替上游读的，插件每次只是向它要一份；多久重新读一次由 magpie 自己安排",
+      // GLM 的高峰时段标签；余额为什么变橙 / 变红
+      peakTag: "全价", offPeakTag: "5 折", peakTip: "GLM Coding Plan 的高峰时段是工作日 14:00–18:00（北京时间）：此时按全价扣积分，其余时段按 5 折。个人版与团队版相同。",
+      lowTitle: "余额已低于插件设置里的「余额提醒线」", emptyTitle: "余额已是 0",
+      // 今日消费按模型（阿里云百炼）
+      todayByModel: "今日按模型：", otherModels: "其它", moreModelsBefore: " 等 ", moreModelsAfter: " 个",
+      // 来源查询失败：认得的错误码配一句能照着做的话
+      errColon: "：", errOpen: "（", errClose: "）",
+      errAuth: "Key 无效或没有权限，到 ZCode 的 provider 设置里检查", errRate: "厂商限制了请求频率，稍等再看", errServer: "厂商接口暂时出错，稍后再试",
+      errTimeout: "连接超时", errNetwork: "网络不通，或本机代理拦住了请求", errParse: "接口返回了认不出的数据，插件可能需要更新",
+      errAccessKey: "AccessKey ID 或 Secret 不对，到 设置 → 插件 里检查", errPermission: "这个子账号没有只读费用中心权限（AliyunBSSReadOnlyAccess）",
+      errNotApplicable: "这个账号不允许子账号查询余额，只能不配这一项", errSite: "账号所属站点和接口端点不匹配（国际站账号暂不支持）",
+      errGateway: "本地网关没有响应：magpie 没有在运行，或网关地址变了",
+      // 来源诊断
+      unlistedTitle: "没显示出来的 provider", unlistedHint: "ZCode 里配置过、上面却没有卡片的 provider，以及原因：",
+      unNeedsAccessKey: "要查这个来源的余额，需要另填一对 AccessKey", unHow: "怎么做",
+      unStep1: "阿里云控制台 → RAM 访问控制 → 用户 → 创建用户，访问方式只勾「OpenAPI 调用访问」，记下 AccessKey ID 和 Secret（Secret 只显示这一次）",
+      unStep2: "回到用户列表 → 这个用户 → 添加权限 → 系统策略 AliyunBSSReadOnlyAccess（只读访问费用中心）",
+      unStep3: "在下方「手动配置」里填入 AccessKey ID 和 Secret 后保存。不要用主账号的 AccessKey",
+      unEncryptedKey: "这个 provider 的 Key 是加密保存的，插件读不到：在下方「手动配置」里填一次即可",
+      unNoKey: "这个 provider 没有配置 Key",
+      unLocalGateway: "本地网关：没有查它上游额度的办法（如果它是 magpie，把这个 provider 的 id 或模板名设成 magpie 就能显示）", unNoSource: "这个 provider 没有对应的额度接口（暂不支持）", unCurrent: "当前会话在用",
       switchBefore: "建议换到 ", switchMid: "：它的 ", switchTail: " 窗口还剩 ", switchEnd: "。在输入框的模型选择器里切换即可。",
-      updateTag: "有新版本", updateTip: "插件不会自己安装更新。打开 设置 → 插件，点「更新」后重启 ZCode。", updateCurrent: "当前版本",
+      // 更新控件（标题旁的按钮）：有新版本 → 点一下更新；更新中 / 已更新待重启 / 更新失败三种状态
+      updateRun: "更新到", updateRunTip: "点一下就更新：由 ZCode 自带的更新命令下载并安装，装完需要重启 ZCode。", updateManual: "也可以到 设置 → 插件 里点「更新」。", updateCurrent: "当前版本",
+      updating: "正在更新…", updateFailed: "更新失败 · 点此重试", updateReason: "原因：",
+      updatedTag: "已更新到", updatedTip: "重启 ZCode（完全退出再打开）后生效；重启之前运行的还是旧版本。",
       noSession: "未识别到会话"
     },
     en: {
@@ -245,6 +344,8 @@
       sources: "Quota sources", settings: "Manual settings", settingsHint: "Keys are read from ZCode automatically",
       manualNote: "Keys configured in ZCode are read automatically, so nothing needs to be filled in here. Fill it only when: the automatic read fails (a card says \"Key not set\", usually an OAuth account whose credential is encrypted), you want a different key to override the one configured, a source you want is not configured in ZCode, or ZCode's data directory is not in the default place. A key entered here shows up as one more seat next to the ones read from ZCode.",
       keyGlm: "GLM Coding Plan API Key", keyDeepseek: "DeepSeek API Key (optional override)", keyOpencode: "OpenCode Go API Key (optional override)",
+      keyAliyunId: "Alibaba Cloud Model Studio (Bailian) AccessKey ID (optional)", keyAliyunSecret: "Alibaba Cloud Model Studio (Bailian) AccessKey Secret (optional)",
+      aliyunNote: "The Bailian model key cannot read the balance. Create a RAM user that only has read-only billing access (AliyunBSSReadOnlyAccess) and enter its AccessKey here; do not use the account's own AccessKey. The secret is only used locally to sign the request and is never sent.",
       dataRoot: "ZCode data directory (optional)", dataRootPlaceholder: "Leave blank to auto-detect",
       save: "Save", settingsNote: "Saving an empty key field leaves it unchanged; an empty data directory restores auto-detection. Keys live only in the ZCode plugin settings and are never shown here.",
       connecting: "Connecting…", live: "live", offline: "Disconnected: open this view inside ZCode", noHost: "ZCode host API is not available here",
@@ -253,14 +354,39 @@
       segments: "Steps this turn", peak: "Peak", avg: "Avg", elapsed: "Turn time", output: "Output", reasoning: "Reasoning", cacheHit: "Cache hit", cacheHitRate: "Hit rate",
       requests: "Steps", input: "Input", total: "Total (in + out)", totalWithSubagents: "Total (in + out, incl. subagents)", subagents: "Subagents", countUnit: "", none: "none",
       noTurn: "No completed request yet this turn", noData: "No data",
-      noKey: "Key not set: enter it under Manual settings below and save", failed: "Lookup failed", cached: "cached", resetsIn: "resets in", resetsSoon: "resets soon",
+      noKey: "Key not set: enter it under Manual settings below and save", noAccessKey: "AccessKey not set: enter it under Manual settings below and save (a RAM user with read-only billing access is enough)", failed: "Lookup failed", cached: "cached", resetsIn: "resets in", resetsSoon: "resets soon",
       left: "left", noSource: "No quota source for the current provider", noQuota: "No quota source available: add an API key under Manual settings below, or make sure the provider has a plain-text key",
       current: "current", stepsUnit: "steps", tok: "tok",
       hideCard: "Hide", hideTip: "Hide this card (restore it at the bottom of the quota section)",
       hiddenLabel: "Hidden:", restore: "Restore", restoreAll: "Restore all",
       allHidden: "All quota sources are hidden. Restore them below.",
+      creditsUnit: "credits", usedToday: "Used today", poolSep: ", ", creditsLeft: "of",
+      bindingOpen: "\"", bindingClose: "\"", bindingSep: ", ", bindingSpent: " is used up", bindingOpenParen: " (", bindingCloseParen: ")", bindingResetsBefore: "resets in ", bindingResetsAfter: "", bindingLead: " — until then, ", bindingTail: " cannot be used either.",
+      reloadKeys: "Reload keys", reloadKeysTip: "Reload the keys configured in ZCode: click after changing a key, no restart needed", reloading: "Reloading…",
+      reloaded: "Keys reloaded", reloadedSame: ": no key changed", reloadedChanged: ": new keys in use", reloadedSources: " sources", keysChanged: "Keys changed in ZCode and were reloaded automatically",
+      staleReadBefore: "read by magpie ", staleReadMin: " min ago", staleReadHour: " h ago", staleReadTip: "magpie reads the vendor for this account; the plugin only asks magpie, and magpie decides when to read again",
+      // GLM's peak-hours tag; why a balance is orange / red
+      peakTag: "Full price", offPeakTag: "50% off", peakTip: "GLM Coding Plan peak hours are Mon–Fri 14:00–18:00 (UTC+8): full price then, 50% off at other times. Same for personal and team plans.",
+      lowTitle: "Below the low-balance line set in the plugin settings", emptyTitle: "Balance is 0",
+      todayByModel: "Today by model — ", otherModels: "other", moreModelsBefore: " and ", moreModelsAfter: " more",
+      errColon: ": ", errOpen: " (", errClose: ")",
+      errAuth: "the key is invalid or not allowed; check the provider settings in ZCode", errRate: "the vendor is rate-limiting requests; try again later", errServer: "the vendor's API has a temporary problem; try again later",
+      errTimeout: "the request timed out", errNetwork: "no network, or a local proxy blocked the request", errParse: "the API returned data the plugin cannot read; the plugin may need an update",
+      errAccessKey: "the AccessKey ID or Secret is wrong; check it under Settings → Plugins", errPermission: "this RAM user lacks read-only billing access (AliyunBSSReadOnlyAccess)",
+      errNotApplicable: "this account does not let a RAM user read the balance; leave this unconfigured", errSite: "the account's site does not match the endpoint (international accounts are not supported yet)",
+      errGateway: "the local gateway did not answer — magpie is not running, or its address changed",
+      unlistedTitle: "Providers that are not shown", unlistedHint: "Providers configured in ZCode that have no card above, and why — ",
+      unNeedsAccessKey: "showing this source needs a separate AccessKey pair", unHow: "How to do it",
+      unStep1: "Alibaba Cloud console → RAM → Users → Create User, access mode OpenAPI only; note the AccessKey ID and Secret (the secret is shown once)",
+      unStep2: "Back in the user list → this user → Add Permissions → system policy AliyunBSSReadOnlyAccess (read-only billing)",
+      unStep3: "Enter the AccessKey ID and Secret under Manual settings below and save. Do not use the account's own AccessKey",
+      unEncryptedKey: "this provider's key is stored encrypted, so the plugin cannot read it; enter it once under Manual settings below",
+      unNoKey: "this provider has no key configured",
+      unLocalGateway: "local gateway with no way to read its upstream quotas (if it is magpie, name this provider or its template magpie and they will show)", unNoSource: "this provider has no quota or balance API (not supported yet)", unCurrent: "in use",
       switchBefore: "Consider switching to ", switchMid: ": its ", switchTail: " window still has ", switchEnd: " left. Switch in the composer's model picker.",
-      updateTag: "Update available", updateTip: "The plugin never installs updates itself. Open Settings → Plugins, click Update, then restart ZCode.", updateCurrent: "Installed version",
+      updateRun: "Update to", updateRunTip: "One click updates the plugin: ZCode's own update command downloads and installs it, then ZCode needs a restart.", updateManual: "Settings → Plugins has the same button.", updateCurrent: "Installed version",
+      updating: "Updating…", updateFailed: "Update failed · click to retry", updateReason: "Reason — ",
+      updatedTag: "Updated to", updatedTip: "Takes effect after ZCode restarts (fully quit and reopen); until then the old version keeps running.",
       noSession: "No session detected"
     }
 
@@ -270,7 +396,12 @@
   var tokensOnly = false; // Token 模式：伴生插件的面板，只显示 token 相关内容
   var $ = function (id) { return document.getElementById(id); };
   var DASH = "—";
+  var SPENT = 0.0005; // 剩余不到 0.05% 算用完：这时圆环上显示的才是「0%」，旁边才写「已用完」（剩 0.4% 时圆环显示 0.4%，不说它用完了）
+  var STALE_READ_MS = 10 * 60_000; // 网关替上游读的数字超过 10 分钟，就在卡片上写明有多旧
   var compactNumbers = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
+  // 积分数：最多两位小数，上千加千分位（326.79、3,100、151,409）
+  var counted = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
+  function count(value) { return Number.isFinite(value) ? counted.format(value) : DASH; }
 
   function compact(value) { return Number.isFinite(value) ? compactNumbers.format(value).replace("K", "k") : DASH; }
   function rate(value) { return !Number.isFinite(value) ? DASH : value < 1000 ? value.toFixed(1) : compact(value); }
@@ -288,17 +419,22 @@
     var text = (Math.min(ratio, 1) * 100).toFixed(1);
     return text.endsWith(".0") ? text.slice(0, -2) : text;
   }
-  function until(resetAt) {
+  // 距重置还有多久：42m / 3h 5m / 6d 13h（不到一分钟写「即将重置」）。until 再在前面带上「重置」两个字
+  function left(resetAt) {
     var diff = resetAt - Date.now();
     if (diff <= 60000) return t.resetsSoon;
-    if (diff < 3600000) return t.resetsIn + " " + Math.round(diff / 60000) + "m";
+    if (diff < 3600000) return Math.round(diff / 60000) + "m";
     if (diff < 86400000) {
       var minutes = Math.round(diff / 60000);
-      return t.resetsIn + " " + Math.floor(minutes / 60) + "h" + (minutes % 60 ? " " + (minutes % 60) + "m" : "");
+      return Math.floor(minutes / 60) + "h" + (minutes % 60 ? " " + (minutes % 60) + "m" : "");
     }
     // 整天数时不带「0h」：重置 7d 而不是 7d 0h
     var hours = Math.round(diff / 3600000);
-    return t.resetsIn + " " + Math.floor(hours / 24) + "d" + (hours % 24 ? " " + (hours % 24) + "h" : "");
+    return Math.floor(hours / 24) + "d" + (hours % 24 ? " " + (hours % 24) + "h" : "");
+  }
+  function until(resetAt) {
+    var text = left(resetAt);
+    return text === t.resetsSoon ? text : t.resetsIn + " " + text;
   }
   // 页签与页面大标题一起换：Token 模式是伴生插件的 Token 面板，不能写「用量与额度」
   function applyTitle() {
@@ -314,6 +450,7 @@
     var inputs = document.querySelectorAll("[data-i18n-placeholder]");
     for (var j = 0; j < inputs.length; j++) inputs[j].placeholder = t[inputs[j].dataset.i18nPlaceholder];
     $("theme").title = t.themeToggle;
+    $("reloadKeys").title = t.reloadKeysTip;
     applyTitle();
   }
 
@@ -358,6 +495,33 @@
   }
 
   function setStatus(kind, text) { $("status").className = "chip " + kind; $("status").textContent = text; }
+  // 操作之后的状态（重新读取 Key 的结果或失败原因）要多留几秒：面板每 2 秒刷新一次，不留的话下一轮马上写回「实时」
+  var statusHold = null; // { text, until, kind }
+  var keysChangedSeen = 0; // 已经提示过的那次「Key 自动重新读取」的时间
+  function holdStatus(text, seconds, kind) { statusHold = { text: text, until: Date.now() + seconds * 1000, kind: kind || "ok" }; setStatus(statusHold.kind, text); }
+  function heldStatus(field, fallback) { return statusHold && statusHold.until > Date.now() ? statusHold[field] : fallback; }
+
+  // 标题旁的「重新读取 Key」：ZCode 里换了 Key 之后点一下，扩展端重读 provider 配置、刷新一轮额度，不用重启 ZCode。
+  // 结果写在状态条上并停留几秒；工具不存在（面板页面已是新版、扩展模块还是旧的）按惯例提示重启。
+  var reloadBusy = false;
+  $("reloadKeys").addEventListener("click", async function () {
+    if (reloadBusy) return;
+    reloadBusy = true;
+    setStatus("ok", t.reloading);
+    try {
+      var result = await callTool("reloadKeys");
+      var text = t.reloaded + (result && result.changed === false ? t.reloadedSame : t.reloadedChanged);
+      if (result && Number.isFinite(result.sources)) text += " · " + result.sources + t.reloadedSources;
+      holdStatus(text, 8);
+    } catch (error) {
+      // 失败原因也停留几秒：不然后面那次刷新会把它冲掉，用户看不到为什么失败
+      holdStatus(failureText(error), 8, "bad");
+    }
+    reloadBusy = false;
+    // 来源可能已经换了一批（换了 Key 的席位换了实例）：强制重建卡片
+    lastQuotaKey = null;
+    await tick();
+  });
 
   // 面板每 2 秒读一次数据。数据和上一次一样时不重建 DOM：否则鼠标正要点「隐藏」时按钮被换掉，点击会落空。
   var lastSnapshotKey = null, lastQuotaKey = null;
@@ -370,7 +534,8 @@
       applyTitle();
     }
     if (data.locale && data.locale !== language) { language = data.locale; applyLanguage(); }
-    $("session").textContent = data.sessionId ? data.sessionId.slice(0, 20) + "…" : t.noSession;
+    // 标题栏写当前会话在哪个席位、用哪个模型（这对用户有用）；两者都不知道时才退回会话 id（伴生插件的快照没有这两项）
+    $("session").textContent = data.seat || data.model ? [data.seat, data.model].filter(Boolean).join(" · ") : data.sessionId ? data.sessionId.slice(0, 20) + "…" : t.noSession;
     $("session").title = data.sessionId || "";
     var snapshotKey = JSON.stringify([language, data.includeSubagents, live, snapshot]);
     if (snapshotKey === lastSnapshotKey) return;
@@ -484,7 +649,7 @@
     });
   }
 
-  // 环形仪表：环画「已用」比例（余量越少环越满），中间是剩余百分比。周长 2πr，r=36。
+  // 环形仪表：环画「已用」比例（余量越少环越满），中间是剩余百分比，下面是窗口名与重置倒计时。周长 2πr，r=36。
   var RING_R = 36, RING_C = 2 * Math.PI * RING_R;
   function toneOf(remaining) { return remaining <= 0.05 ? "empty" : remaining <= 0.2 ? "tight" : ""; }
   function gauge(window) {
@@ -511,6 +676,12 @@
     cap.appendChild(name);
     if (window.resetAt) { cap.appendChild(document.createTextNode(" · " + until(window.resetAt))); }
     g.appendChild(cap);
+    // 积分数：剩余 / 总量（来源给了数字时），单位跟在后面。只看百分比不够直观——「还剩多少积分」才是用户要的数
+    if (Number.isFinite(window.remaining) && Number.isFinite(window.total) && window.total > 0) {
+      var amount = document.createElement("div"); amount.className = "amount";
+      amount.textContent = count(window.remaining) + " / " + count(window.total) + (window.unit ? " " + (window.unit === "credits" ? t.creditsUnit : window.unit) : "");
+      g.appendChild(amount);
+    }
     return g;
   }
 
@@ -536,22 +707,282 @@
     hint.hidden = false;
   }
 
-  // 「有新版本」标签：扩展端查到新版本时显示在标题旁（「有新版本 1.2.0」）。只是提醒，更新走 ZCode 的 设置 → 插件。
-  // 版本号来自远端清单，一律用 textContent 放进去，不拼 HTML。
-  function renderUpdateTag(update, currentVersion) {
+  // 标题旁的更新控件（#updateTag 是个按钮）：查到新版本 →「更新到 x.y.z」，点了调用扩展端的 update 工具（由 ZCode 自带的更新命令安装）；
+  // 正在更新 →「正在更新…」；点过并成功 →「已更新到 x.y.z」并提示重启；点过但失败 → 按钮写成「更新失败 · 点此重试」，
+  // 原因另起一行放在标题下面（#updateNote）。版本号与失败原因都来自扩展端，一律用 textContent 放进去，不拼 HTML。
+  var latestQuota = null; // 最近一次读到的额度工具返回：点按钮时据此判断有没有可更新的版本
+  var updateFailure = null; // { detail }：上一次点「更新」失败的原因；更新成功或没有新版本可更新时清掉
+  var updateClickBusy = false; // 「更新」工具正在跑（扩展端还没返回）
+  function renderUpdateTag(data) {
     var tag = $("updateTag");
-    var version = update && update.version;
-    if (!version) { tag.hidden = true; tag.replaceChildren(); return; }
-    var text = t.updateTag + " " + version;
+    var note = $("updateNote");
+    var pending = !data.updatedTo && data.updateTo && data.updateTo.version ? data.updateTo.version : null;
+    var done = data.updatedTo && data.updatedTo.version ? data.updatedTo.version : null;
+    if (!pending && !done) {
+      updateFailure = null;
+      tag.hidden = true; tag.replaceChildren();
+      note.hidden = true; note.replaceChildren();
+      return;
+    }
+    var text, title, tone, reason = null;
+    if (done) {
+      text = t.updatedTag + " " + done;
+      title = t.updatedTip + (data.currentVersion ? " " + t.updateCurrent + " " + data.currentVersion : "");
+      tone = "update";
+    } else if (data.updateBusy || updateClickBusy) {
+      text = t.updating; title = t.updateRunTip; tone = "update";
+    } else if (updateFailure) {
+      text = t.updateFailed; title = t.updateManual; tone = "bad";
+      reason = updateFailure.detail ? t.updateReason + updateFailure.detail : null;
+    } else {
+      text = t.updateRun + " " + pending;
+      title = t.updateRunTip + " " + t.updateManual + (data.currentVersion ? " " + t.updateCurrent + " " + data.currentVersion : "");
+      tone = "update";
+    }
+    tag.className = "chip " + tone;
     if (tag.textContent !== text) tag.replaceChildren(document.createTextNode(text));
-    // 悬停时说明怎么做；当前版本知道的话一并写上
-    tag.title = t.updateTip + (currentVersion ? " " + t.updateCurrent + " " + currentVersion : "");
+    tag.title = title;
     tag.hidden = false;
+    if (reason) {
+      if (note.textContent !== reason) note.replaceChildren(document.createTextNode(reason));
+      note.hidden = false;
+    } else {
+      note.hidden = true; note.replaceChildren();
+    }
+  }
+
+  // 点「更新」：扩展端的 update 工具不抛错，失败放在 { ok: false, error, detail } 里；工具本身出不来（如插件更新后没重启）按原因显示
+  $("updateTag").addEventListener("click", async function () {
+    // 只在确实有新版本可更新、且没有更新在进行时才响应（已更新过、或没有新版本时点了不动）
+    if (!latestQuota || latestQuota.updatedTo || !(latestQuota.updateTo && latestQuota.updateTo.version) || updateClickBusy) return;
+    updateClickBusy = true;
+    updateFailure = null;
+    renderUpdateTag(latestQuota);
+    try {
+      var result = await callTool("update");
+      // 没有详细原因时写错误码；failed 本身没有信息量，不写
+      if (!result || result.ok === false) updateFailure = { detail: String((result && (result.detail || (result.error !== "failed" && result.error))) || "") };
+    } catch (error) {
+      // 工具不存在（面板页面已是新版、扩展模块还是旧的）：照别处的惯例提示重启；其它原因照扩展端给的
+      updateFailure = { detail: String(error?.message ?? "") === "unknown-tool" ? t.needsRestart : reasonOf(error) };
+    }
+    updateClickBusy = false;
+    await tick();
+  });
+
+  // 来源查询失败的一句话：认得的错误码配一句能照着做的话，原码留在括号里（与悬停卡片、/usage 同一套说法）
+  function lookupFailure(code) {
+    var hint = errorHint(code);
+    return hint ? t.failed + t.errColon + hint + t.errOpen + code + t.errClose : t.failed + (code ? t.errOpen + code + t.errClose : "");
+  }
+  function errorHint(code) {
+    code = String(code || "");
+    return /^http-40[13]$/.test(code) ? t.errAuth
+      : code === "http-429" ? t.errRate
+        : /^http-5\d\d$/.test(code) ? t.errServer
+          : code === "timeout" ? t.errTimeout
+            : code === "network" ? t.errNetwork
+              : code === "parse" ? t.errParse
+                : /InvalidAccessKeyId|SignatureDoesNotMatch/.test(code) ? t.errAccessKey
+                  : /NoPermission|NotAuthorized|Forbidden/.test(code) ? t.errPermission
+                    : code === "NotApplicable" ? t.errNotApplicable
+                      : /AuthSiteFail/.test(code) ? t.errSite
+                      : code === "gateway-unreachable" ? t.errGateway : "";
+  }
+  // 金额：与来源返回的写法一致（两位小数，上千走紧凑写法）
+  var MONEY_SYMBOL = { CNY: "¥", USD: "$", EUR: "€", GBP: "£", JPY: "¥" };
+  function moneyText(value, currency) {
+    if (!Number.isFinite(value)) return DASH;
+    return (MONEY_SYMBOL[currency] || (currency ? currency + " " : "")) + (value < 1000 ? value.toFixed(2) : compact(value));
+  }
+
+  // 来源诊断：ZCode 里配置过、却没有卡片的 provider，逐个写明原因。名字是用户在 ZCode 里起的 provider 名字、
+  // 地址来自配置，一律用 textContent 放进去，不拼 HTML。需要 AccessKey 的那一种附带可展开的做法。
+  function whyText(reason) {
+    switch (reason) {
+      case "needs-access-key": return t.unNeedsAccessKey;
+      case "encrypted-key": return t.unEncryptedKey;
+      case "no-key": return t.unNoKey;
+      case "local-gateway": return t.unLocalGateway;
+      default: return t.unNoSource;
+    }
+  }
+  function renderUnlisted(list) {
+    var box = $("unlisted");
+    box.replaceChildren();
+    if (!Array.isArray(list) || !list.length) { box.hidden = true; return; }
+    var title = document.createElement("h3"); title.textContent = t.unlistedTitle; box.appendChild(title);
+    var hint = document.createElement("p"); hint.className = "hint"; hint.textContent = t.unlistedHint; box.appendChild(hint);
+    list.forEach(function (item) {
+      var row = document.createElement("div"); row.className = "why";
+      var name = document.createElement("b"); name.textContent = item.name || item.providerId || ""; row.appendChild(name);
+      if ((item.providerId || "") !== (item.name || "")) { var id = document.createElement("code"); id.textContent = item.providerId || ""; row.appendChild(id); }
+      if (item.current) { var cur = document.createElement("span"); cur.className = "cur"; cur.textContent = t.unCurrent; row.appendChild(cur); }
+      var why = document.createElement("span"); why.textContent = whyText(item.reason) + (item.host ? "（" + item.host + "）" : ""); row.appendChild(why);
+      if (item.reason === "needs-access-key") {
+        var steps = document.createElement("details");
+        var summary = document.createElement("summary"); summary.textContent = t.unHow; steps.appendChild(summary);
+        var ol = document.createElement("ol");
+        [t.unStep1, t.unStep2, t.unStep3].forEach(function (text) { var li = document.createElement("li"); li.textContent = text; ol.appendChild(li); });
+        steps.appendChild(ol); row.appendChild(steps);
+      }
+      box.appendChild(row);
+    });
+    box.hidden = false;
+  }
+
+  // 一张卡片的正文（并起来的卡片里则是其中一个账号的正文）：失败原因 / 余额 / 环形仪表与拆分，画进 container。
+  // showFreshness：读数有多旧那一行。并起来的卡片里同一次读取的时间只在卡片底部写一次，不在每个账号格子里重复
+  function appendBody(container, result, showFreshness = true) {
+    if (!result.ok) {
+      var err = document.createElement("div"); err.className = "err";
+      // 缺的是 AccessKey（阿里云百炼）时提示里说清楚要配的不是模型 Key；其它失败按错误码配一句能照着做的话
+      var missingKey = String(result.source).split("@")[0] === "aliyun" ? t.noAccessKey : t.noKey;
+      // 来源自己给了一句话的原因（如 magpie 读不出某个账号）：照它说的写
+      err.textContent = result.error === "no-key" ? missingKey : result.message ? t.failed + t.errColon + result.message : result.error ? lookupFailure(result.error) : t.failed;
+      container.appendChild(err); return;
+    }
+    // 余额类来源（DeepSeek 等）没有额度窗口，画成一张「余额」卡片而不是空卡片
+    if (result.kind === "balance" && result.balance) {
+      // level 是扩展端按用户的余额提醒线算好的：low 余额偏低（变橙），empty 已是 0（变红）
+      var level = result.level === "low" || result.level === "empty" ? result.level : "";
+      var money = document.createElement("div"); money.className = level ? "money " + level : "money";
+      var amount = document.createElement("b"); amount.textContent = result.display[language] || "";
+      if (level) amount.title = level === "empty" ? t.emptyTitle : t.lowTitle;
+      var splitText = result.detail ? result.detail[language].replace(/^[^（(]*[（(]/, "").replace(/[）)]$/, "") : "";
+      var split = document.createElement("span"); split.className = "parts";
+      // 拆分里的每一项（现金 / 信控 / 到期日 / 今日 / 本月）各是一块：窄面板里在项与项之间换行，不会把「今日」和它后面的金额拆开
+      splitText.split(" · ").forEach(function (item, index) {
+        if (index) split.appendChild(document.createTextNode(" · "));
+        var piece = document.createElement("span"); piece.className = "part"; piece.textContent = item; split.appendChild(piece);
+      });
+      money.appendChild(amount); money.appendChild(split); container.appendChild(money);
+      // 今日消费按模型拆开（阿里云百炼的账单带模型名）：最多的三个，其余合并计数。模型名来自账单，一律当文字
+      var models = (result.balance.spend && Array.isArray(result.balance.spend.models)) ? result.balance.spend.models : [];
+      if (models.length) {
+        var byModel = document.createElement("div"); byModel.className = "note";
+        byModel.appendChild(document.createTextNode(t.todayByModel));
+        var shownModels = models.slice(0, 3);
+        shownModels.forEach(function (item, index) {
+          if (index) byModel.appendChild(document.createTextNode(" · "));
+          byModel.appendChild(document.createTextNode((item.model || t.otherModels) + " " + moneyText(item.amount, result.balance.currency)));
+        });
+        if (models.length > shownModels.length) byModel.appendChild(document.createTextNode(t.moreModelsBefore + (models.length - shownModels.length) + t.moreModelsAfter));
+        container.appendChild(byModel);
+      }
+      return;
+    }
+    // 积分存量（不会按周期重置的额度，如 WorkBuddy 的加量积分）：百分比没有意义——总量是把规则不同的池子加起来的——
+    // 不画圆环，大字写还剩多少积分，下面列各个池子。与余额卡片（DeepSeek、百炼）是同一种表现方式：这类来源要的就是数量。
+    var windows = result.windows || [];
+    var stock = windows.filter(function (window) { return window.stock === true && Number.isFinite(window.remaining) && window.total > 0; });
+    if (stock.length && stock.length === windows.length) {
+      var money = document.createElement("div"); money.className = "money stock";
+      var amount = document.createElement("b"); amount.textContent = count(stock[0].remaining);
+      // 数字长（上万、带小数）时缩小字号：账号格子只有一百多像素宽
+      if (amount.textContent.length > 11) amount.className = "xlong"; else if (amount.textContent.length > 7) amount.className = "long";
+      // 悬停看总数：格子窄，总数只放在提示里（各个池子的「剩余 / 总量」在下面几行里都有）
+      amount.title = t.creditsLeft + " " + count(stock[0].remaining) + " / " + count(stock[0].total) + " " + t.creditsUnit;
+      var caption = document.createElement("span"); caption.className = "parts";
+      [t.creditsUnit, result.todayUsed && Number.isFinite(result.todayUsed.credits) ? t.usedToday + " " + count(result.todayUsed.credits) : ""].filter(Boolean).forEach(function (item, index) {
+        if (index) caption.appendChild(document.createTextNode(" · "));
+        var piece = document.createElement("span"); piece.className = "part"; piece.textContent = item; caption.appendChild(piece);
+      });
+      money.appendChild(amount); money.appendChild(caption); container.appendChild(money);
+      appendPools(container, result);
+      if (showFreshness) appendFreshness(container, result);
+      return;
+    }
+    var gauges = document.createElement("div"); gauges.className = "gauges";
+    // 每个窗口一个仪表
+    (result.windows || []).forEach(function (window) { gauges.appendChild(gauge(window)); });
+    container.appendChild(gauges);
+    // 瓶颈说明：某个窗口已经用完、别的窗口还有。两个上限同时生效，卡住这个席位的是用完的那个，其余窗口的数字在它重置前用不上
+    // （GLM：本周额度 0% 时 5 小时额度照样显示 100%，但就是用不了——不说清楚会让人以为是显示错了）。
+    var usable = (result.windows || []).filter(function (window) { return Number.isFinite(window.percentRemaining); });
+    var spent = usable.filter(function (window) { return window.percentRemaining <= SPENT; });
+    var alive = usable.filter(function (window) { return window.percentRemaining > SPENT; });
+    if (spent.length && alive.length) {
+      var resets = spent.map(function (window) { return window.resetAt; }).filter(function (at) { return Number.isFinite(at) && at > Date.now(); });
+      var next = resets.length ? Math.min.apply(null, resets) : null;
+      var quoted = function (list) { return list.map(function (window) { return t.bindingOpen + (window.label ? window.label[language] : "") + t.bindingClose; }).join(t.bindingSep); };
+      var note = document.createElement("div"); note.className = "binding";
+      note.textContent = quoted(spent) + t.bindingSpent + (next ? t.bindingOpenParen + t.bindingResetsBefore + left(next) + t.bindingResetsAfter + t.bindingCloseParen : "") + t.bindingLead + quoted(alive) + t.bindingTail;
+      container.appendChild(note);
+    }
+    // 今日已用（网关按天记了用量的来源才有）
+    if (result.todayUsed && Number.isFinite(result.todayUsed.credits)) {
+      var used = document.createElement("div"); used.className = "today";
+      used.textContent = t.usedToday + " " + count(result.todayUsed.credits) + " " + (result.todayUsed.unit === "credits" || !result.todayUsed.unit ? t.creditsUnit : result.todayUsed.unit);
+      container.appendChild(used);
+    }
+    // 合计之下的各个池子（WorkBuddy：基础积分、加量积分）；来源只给了一句话的拆分时写成一行作为兜底
+    if (!appendPools(container, result)) appendBreakdown(container, result);
+    if (showFreshness) appendFreshness(container, result);
+  }
+
+  // 读数有多旧：经 magpie 转发的账号，数字是网关替上游读的，网关什么时候重新读由它自己安排（观察到过一小时以上不更新的情况）。
+  // 超过 10 分钟就在卡片底部写明——不然「今日已用 4.06」可能是很久以前的数。GLM、DeepSeek、百炼是插件自己查的，没有这个字段，不写。
+  function appendFreshness(container, result) {
+    var readAt = typeof result.readAt === "number" ? result.readAt : Date.parse(result.readAt);
+    var age = Date.now() - readAt;
+    if (!Number.isFinite(readAt) || age < STALE_READ_MS) return;
+    var line = document.createElement("div"); line.className = "freshness";
+    line.textContent = t.staleReadBefore + (age < 3_600_000 ? Math.max(1, Math.round(age / 60_000)) + t.staleReadMin : Math.round(age / 3_600_000) + t.staleReadHour);
+    line.title = t.staleReadTip;
+    container.appendChild(line);
+  }
+
+  // 合计之下的各个池子（`result.pools`，目前只有 magpie 账号给，如 WorkBuddy 的基础积分、加量积分）：来源给几个池子就写几行，
+  // 每行是「池子名 剩余 / 总量」+ 各自的重置或到期。池子名和数量连成一块，其余每项各是一块，窄了在项与项之间换行。
+  // 项与项之间用逗号而不是「·」：窄格里换行后，行尾带逗号是自然的中文排版，「·」孤零零留在行首或行尾则很别扭。
+  function appendPools(container, result) {
+    var pools = Array.isArray(result.pools) ? result.pools.filter(function (pool) { return pool && pool.label && pool.parts; }) : [];
+    if (!pools.length) return false;
+    var list = document.createElement("div"); list.className = "pools";
+    pools.forEach(function (pool) {
+      var row = document.createElement("div"); row.className = "pool";
+      var items = Array.isArray(pool.parts[language]) ? pool.parts[language] : [];
+      var head = document.createElement("span"); head.className = "part";
+      var name = document.createElement("b"); name.textContent = pool.label[language] || ""; head.appendChild(name);
+      if (items.length) head.appendChild(document.createTextNode(" " + items[0]));
+      row.appendChild(head);
+      // 分隔逗号并进前一块的末尾：窄格换行时只会断在逗号后面（行尾带逗号），不会让逗号落到下一行的开头
+      var previous = head;
+      items.slice(1).forEach(function (item) {
+        previous.appendChild(document.createTextNode(t.poolSep));
+        var piece = document.createElement("span"); piece.className = "part" + (pool.expiringSoon === true && /到期|expire/.test(item) ? " tight" : "");
+        piece.textContent = item; row.appendChild(piece);
+        previous = piece;
+      });
+      list.appendChild(row);
+    });
+    container.appendChild(list);
+    return true;
+  }
+
+  // 只有一句话的拆分（来源没给池子时的兜底）：按「·」分开，每一项一块，写在仪表下面。没有拆分的来源没有这个字段
+  function appendBreakdown(container, result) {
+    var breakdown = result.breakdown && result.breakdown[language] ? result.breakdown[language] : "";
+    if (!breakdown) return;
+    var parts = document.createElement("div"); parts.className = "note";
+    breakdown.split(" · ").forEach(function (part, index) {
+      if (index) parts.appendChild(document.createTextNode(" · "));
+      var piece = document.createElement("span"); piece.className = "part"; piece.textContent = part; parts.appendChild(piece);
+    });
+    container.appendChild(parts);
   }
 
   function renderQuota(data) {
+    latestQuota = data;
     // 新版本提醒独立于额度数据：额度没变时会跳过下面的重建，所以先单独刷新它
-    renderUpdateTag(data.updateTo, data.currentVersion);
+    renderUpdateTag(data);
+    // 扩展端发现 ZCode 里的 Key 变了、已经自动重新读取：在状态条上说一声（每次变化只说一次，刚打开面板时旧的也不翻旧账）
+    var changedAt = Number(data.keysChangedAt) || 0;
+    if (changedAt && changedAt !== keysChangedSeen) {
+      keysChangedSeen = changedAt;
+      if (Date.now() - changedAt < 5 * 60_000) holdStatus(t.keysChanged, 10);
+    }
     // 数据和上一次一样就不重建（见 renderSnapshot 上面的说明）；重置倒计时跟着数据刷新一起更新
     var quotaKey = JSON.stringify([language, data]);
     if (quotaKey === lastQuotaKey) return;
@@ -562,6 +993,8 @@
     box.replaceChildren();
     bar.replaceChildren();
     bar.hidden = true;
+    // 来源诊断不依赖有没有卡片：只配了本地网关之类的情况也要能说明原因
+    renderUnlisted(data.unlisted);
     if (!data.results.length) {
       // 没有任何额度结果：有来源却没结果 → 查询失败；知道 provider 但没有对应来源 → 无接口；不知道 provider → 提示配置。
       var empty = document.createElement("div"); empty.className = "empty";
@@ -578,43 +1011,63 @@
       var allHidden = document.createElement("div"); allHidden.className = "empty"; allHidden.textContent = t.allHidden;
       box.appendChild(allHidden);
     }
-    // 当前会话的席位置顶，其余保持配置顺序（不按用量排序，避免每次刷新卡片来回跳）
-    var ordered = visible.slice().sort(function (a, b) {
-      var rank = function (r) { return data.currentSourceId && r.source === data.currentSourceId ? 0 : 1; };
-      return rank(a) - rank(b);
+    // 当前会话所在的卡片置顶，其余保持扩展端给的顺序（不按用量排序，避免每次刷新卡片来回跳）
+    var isCurrent = function (result) { return !!data.currentSourceId && result.source === data.currentSourceId; };
+    // 一张卡片放哪些结果：默认一个来源一张。同一上游的多个账号（经 magpie 转发的 WorkBuddy、Trae……）并成一张——
+    // result.upstream 是扩展端给的 { id, label }。只有一个账号的上游不并，卡片照旧（标题是「上游 · 账号」）。
+    var groups = [];
+    var groupById = {};
+    visible.forEach(function (result) {
+      var key = result.upstream && result.upstream.id ? "upstream:" + result.upstream.id : "source:" + result.source;
+      if (!groupById[key]) { groupById[key] = { results: [], upstream: result.upstream && result.upstream.id ? result.upstream : null }; groups.push(groupById[key]); }
+      groupById[key].results.push(result);
     });
-    ordered.forEach(function (result) {
+    var ordered = groups.slice().sort(function (a, b) { return (a.results.some(isCurrent) ? 0 : 1) - (b.results.some(isCurrent) ? 0 : 1); });
+    ordered.forEach(function (group) {
+      // 并起来的卡片里当前账号排第一，其余保持网关给的顺序
+      var results = group.results.slice().sort(function (a, b) { return isCurrent(a) ? -1 : isCurrent(b) ? 1 : 0; });
+      // 同一上游有两个及以上账号才并卡
+      var merged = !!group.upstream && results.length > 1;
       var card = document.createElement("div"); card.className = "plan";
       // 扩展端给出当前会话席位的实例 id；相等就是当前席位。
-      if (data.currentSourceId && result.source === data.currentSourceId) card.classList.add("current");
+      if (results.some(isCurrent)) card.classList.add("current");
       var head = document.createElement("div"); head.className = "head";
-      var name = document.createElement("strong"); name.textContent = result.label || result.source;
+      var name = document.createElement("strong"); name.textContent = merged ? group.upstream.label : results[0].label || results[0].source;
       head.appendChild(name);
       var right = document.createElement("span"); right.className = "headRight";
-      if (card.classList.contains("current")) { var tag = document.createElement("span"); tag.className = "tag"; tag.textContent = t.current; right.appendChild(tag); }
-      if (result.ok && result.stale) { var stale = document.createElement("span"); stale.className = "stale"; stale.textContent = t.cached; right.appendChild(stale); }
-      // 隐藏按钮：只收进面板，随时可在额度来源底部恢复
+      // 并起来的卡片：「当前」「缓存值」标在卡里对应的账号旁，标题右边不重复
+      if (card.classList.contains("current") && !merged) { var tag = document.createElement("span"); tag.className = "tag"; tag.textContent = t.current; right.appendChild(tag); }
+      if (!merged && results[0].ok && results[0].stale) { var stale = document.createElement("span"); stale.className = "stale"; stale.textContent = t.cached; right.appendChild(stale); }
+      // GLM 席位：高峰时段（工作日 14–18 点，北京时间）按全价扣积分、其余时段 5 折，标题旁用一个短标签标出现在处于哪个时段（规则全文在悬停提示里；
+      // 是否高峰由扩展端算）。标签要短：卡片只有三百多像素宽，长了会把标题挤成两行
+      if (typeof data.glmPeak === "boolean" && results.some(function (item) { return String(item.source).split("@")[0] === "glm-plan"; })) {
+        var peak = document.createElement("span"); peak.className = "tag " + (data.glmPeak ? "peak" : "offpeak");
+        peak.textContent = data.glmPeak ? t.peakTag : t.offPeakTag; peak.title = t.peakTip; right.appendChild(peak);
+      }
+      // 隐藏按钮：只收进面板，随时可在额度来源底部恢复。并起来的卡片一按就是整张卡（里面的每个账号）
       var hide = document.createElement("button"); hide.type = "button"; hide.className = "hide"; hide.textContent = t.hideCard; hide.title = t.hideTip;
-      hide.addEventListener("click", function () { setHidden(result.source, true); });
+      hide.addEventListener("click", async function () { for (var i = 0; i < results.length; i++) await setHidden(results[i].source, true); });
       right.appendChild(hide);
       head.appendChild(right);
       card.appendChild(head);
-      if (!result.ok) {
-        var err = document.createElement("div"); err.className = "err";
-        err.textContent = result.error === "no-key" ? t.noKey : t.failed + (result.error ? " (" + result.error + ")" : "");
-        card.appendChild(err); box.appendChild(card); return;
+      if (merged) {
+        var accounts = document.createElement("div"); accounts.className = "accounts";
+        results.forEach(function (result) {
+          var cell = document.createElement("div"); cell.className = "account";
+          var who = document.createElement("div"); who.className = "who";
+          who.appendChild(document.createTextNode(result.account || result.label || result.source));
+          if (isCurrent(result)) { var mine = document.createElement("span"); mine.className = "tag"; mine.textContent = t.current; who.appendChild(mine); }
+          if (result.ok && result.stale) { var old = document.createElement("span"); old.className = "stale"; old.textContent = t.cached; who.appendChild(old); }
+          cell.appendChild(who);
+          appendBody(cell, result, false);
+          accounts.appendChild(cell);
+        });
+        card.appendChild(accounts);
+        // 同一张卡片里的账号是网关同一次读回来的：读数的时间只写一次
+        appendFreshness(card, results[0]);
+      } else {
+        appendBody(card, results[0]);
       }
-      // 余额类来源（DeepSeek 等）没有额度窗口，画成一张「余额」卡片而不是空卡片
-      if (result.kind === "balance" && result.balance) {
-        var money = document.createElement("div"); money.className = "money";
-        var amount = document.createElement("b"); amount.textContent = result.display[language] || "";
-        var split = document.createElement("span"); split.textContent = result.detail ? result.detail[language].replace(/^[^（(]*[（(]/, "").replace(/[）)]$/, "") : "";
-        money.appendChild(amount); money.appendChild(split); card.appendChild(money);
-        box.appendChild(card); return;
-      }
-      var gauges = document.createElement("div"); gauges.className = "gauges";
-      (result.windows || []).forEach(function (window) { gauges.appendChild(gauge(window)); });
-      card.appendChild(gauges);
       box.appendChild(card);
     });
     // 隐藏了的来源：底部一行，逐个「恢复」或「全部恢复」
@@ -641,7 +1094,7 @@
       var snapshot = await callTool("snapshot");
       renderSnapshot(snapshot);
       if (!tokensOnly) renderQuota(await callTool("quota"));
-      setStatus("ok", t.live);
+      setStatus(heldStatus("kind", "ok"), heldStatus("text", t.live));
     } catch (error) {
       setStatus("bad", failureText(error));
     }

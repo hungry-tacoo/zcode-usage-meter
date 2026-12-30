@@ -42,10 +42,11 @@ const sampleRules = () => [
 test("loadProviderRules reads provider rules and drops encrypted keys", (t) => {
   const rules = loadProviderRules(writeConfig(tempDir(t), sampleRules()));
   assert.equal(rules.size, 4);
-  assert.deepEqual(rules.get("deepseek"), { providerId: "deepseek", templateId: "deepseek", providerName: "DeepSeek", apiKey: PLAIN_KEY, baseUrl: null });
-  assert.deepEqual(rules.get("new-provider-6"), { providerId: "new-provider-6", templateId: null, providerName: "relay", apiKey: PLAIN_KEY, baseUrl: "https://gateway.example.com/a2api" });
-  assert.equal(rules.get("new-provider-x").apiKey, null);
-  assert.equal(rules.get("account:bigmodel-individual-coding-plan").apiKey, null);
+  assert.deepEqual(rules.get("deepseek"), { providerId: "deepseek", templateId: "deepseek", providerName: "DeepSeek", apiKey: PLAIN_KEY, keyState: "plain", baseUrl: null });
+  assert.deepEqual(rules.get("new-provider-6"), { providerId: "new-provider-6", templateId: null, providerName: "relay", apiKey: PLAIN_KEY, keyState: "plain", baseUrl: "https://gateway.example.com/a2api" });
+  // 加密的 Key 不交给额度服务，但规则上记下「是加密的」；没配 Key 的记成 none：诊断面板据此说明为什么没有卡片
+  assert.deepEqual([rules.get("new-provider-x").apiKey, rules.get("new-provider-x").keyState], [null, "encrypted"]);
+  assert.deepEqual([rules.get("account:bigmodel-individual-coding-plan").apiKey, rules.get("account:bigmodel-individual-coding-plan").keyState], [null, "none"]);
 });
 
 test("loadProviderRules returns an empty map for a missing or broken file", (t) => {

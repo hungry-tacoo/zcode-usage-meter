@@ -7,11 +7,12 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { defaultDbPath, openUsageDb, prepare } from "./db.mjs";
 import { readSessionSnapshot } from "./stats.mjs";
-import { compact, formatDuration, formatPercent, formatRate, sparkBars } from "./format.mjs";
+import { compact, failureText, formatDuration, formatPercent, formatRate, pickCopy, sparkBars } from "./format.mjs";
 import { candidateProviderConfigPaths, findProviderConfig, loadProviderRules } from "./credentials.mjs";
 import { createQuotaService } from "./quota.mjs";
 
 export const PLUGIN_NAME = "zcode-usage-meter";
+const ZH = pickCopy("zh-CN");
 const SHANGHAI = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", hour12: false, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
 // 会话解析顺序：显式参数 → 钩子/运行时注入的环境变量 → 当前目录最近更新的顶层会话 → 全局最近活动的主会话。
@@ -39,13 +40,17 @@ export function resolveSessionId(db, { arg, env = process.env, cwd = process.cwd
   }
 }
 
-// 插件设置落在 ~/.zcode/cli/config.json 的 plugins.options.<插件名>；这里只读。
+// 插件设置分两处：普通项在 ~/.zcode/cli/config.json 的 plugins.options.<插件 id>，标了 sensitive 的项（各种 Key）在
+// ~/.zcode/cli/plugin-secrets.json 的 user.<插件 id>。插件 id 可能带市场后缀（zcode-usage-meter@<市场名>），两种写法都认。这里只读。
 export function readPluginOptions(home = os.homedir()) {
-  try {
-    return JSON.parse(readFileSync(path.join(home, ".zcode", "cli", "config.json"), "utf8"))?.plugins?.options?.[PLUGIN_NAME] ?? {};
-  } catch {
-    return {};
-  }
+  const own = (id) => id === PLUGIN_NAME || id.startsWith(`${PLUGIN_NAME}@`);
+  const read = (file) => { try { return JSON.parse(readFileSync(path.join(home, ".zcode", "cli", file), "utf8")); } catch { return null; } };
+  const merge = (target, byId) => {
+    for (const [id, values] of Object.entries(byId ?? {})) if (own(id) && values && typeof values === "object") Object.assign(target, values);
+    return target;
+  };
+  const options = merge({}, read("config.json")?.plugins?.options);
+  return merge(options, read("plugin-secrets.json")?.user);
 }
 
 const ago = (now, at) => {
@@ -72,7 +77,8 @@ const until = (now, at) => {
 function quotaLine(result, now) {
   const name = result.label ?? result.source;
   if (!result.ok) {
-    return `- ${name}：${result.error === "no-key" ? `未配置 Key（设置 → 插件 → ${PLUGIN_NAME} 填写对应 API Key）` : `查询失败（${result.error}）`}`;
+    // 来源自己给了一句话的原因（如 magpie 读不出某个账号）：照它说的写
+    return `- ${name}：${result.error === "no-key" ? `未配置 Key（设置 → 插件 → ${PLUGIN_NAME} 填写对应 API Key）` : result.message ? `${failureText("", ZH)}${ZH.errColon}${result.message}` : failureText(result.error, ZH)}`;
   }
   const resets = (result.windows ?? []).filter((window) => window.resetAt).map((window) => `${window.label.zh}窗口 ${until(now, window.resetAt)}重置`);
   return [`- ${name}：${result.detail.zh}`, result.stale ? "（缓存值）" : "", resets.length ? ` · ${resets.join(" · ")}` : "", ` · ${ago(now, result.fetchedAt)}更新`].join("");

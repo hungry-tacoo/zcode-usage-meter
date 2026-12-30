@@ -26,7 +26,7 @@ export function findProviderConfig(candidates) {
   return candidates.find((file) => existsSync(file)) ?? null;
 }
 
-const plainKey = (value) => (typeof value === "string" && value && !value.startsWith("enc:") ? value : null);
+// 规则里的 Key 只在是明文时才拿去用（enc: 开头的加密凭据不可用）；规则对象上另有 keyState 记录它是明文、加密还是没配。
 
 export function loadProviderRules(providerConfigPath) {
   const rules = new Map();
@@ -39,11 +39,15 @@ export function loadProviderRules(providerConfigPath) {
   }
   for (const entry of parsed?.config?.providerConfigRules?.providerRules ?? []) {
     if (typeof entry?.providerId !== "string") continue;
+    // Key 的三种状态：明文（可用）、加密（enc: 开头，插件读不了）、没配。诊断面板据此说明某个 provider 为什么没有卡片。
+    const raw = entry.config?.access?.apiKey;
+    const keyState = typeof raw === "string" && raw ? (raw.startsWith("enc:") ? "encrypted" : "plain") : "none";
     rules.set(entry.providerId, {
       providerId: entry.providerId,
       templateId: typeof entry.templateId === "string" ? entry.templateId : null,
       providerName: typeof entry.providerName === "string" ? entry.providerName : null,
-      apiKey: plainKey(entry.config?.access?.apiKey),
+      apiKey: keyState === "plain" ? raw : null,
+      keyState,
       baseUrl: typeof entry.config?.api?.baseUrl === "string" ? entry.config.api.baseUrl : null,
     });
   }

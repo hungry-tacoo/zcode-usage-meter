@@ -90,14 +90,15 @@ const provider = {
     const windows = limits.flatMap((item) => {
       if (!item || typeof item !== "object") return [];
       if (number(item.percentage) != null) {
+        // remaining / usage 的单位是积分（套餐说明里的「5 小时积分 / 每周积分」）：面板据此写出「33,671 / 35,000 积分」
         return [quotaWindow(windowLabel(number(item.unit), number(item.number)), {
-          percentUsed: item.percentage, remaining: number(item.remaining), total: number(item.usage), resetAt: number(item.nextResetTime),
+          percentUsed: item.percentage, remaining: number(item.remaining), total: number(item.usage), resetAt: number(item.nextResetTime), unit: "credits",
         })];
       }
       const nested = item.TOKENS_LIMIT;
       if (number(nested?.percentage) == null) return [];
       return [quotaWindow(named(typeof item.name === "string" && item.name.trim() ? item.name.trim() : "套餐"), {
-        percentUsed: nested.percentage, remaining: number(nested.remaining), total: number(nested.total) ?? number(nested.limit), resetAt: number(nested.nextResetTime) ?? number(item.nextResetTime),
+        percentUsed: nested.percentage, remaining: number(nested.remaining), total: number(nested.total) ?? number(nested.limit), resetAt: number(nested.nextResetTime) ?? number(item.nextResetTime), unit: "credits",
       })];
     });
     if (!windows.length) return null;

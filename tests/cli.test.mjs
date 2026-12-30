@@ -69,15 +69,25 @@ test("buildReport lists turns, rate, TTFT, tokens and every quota source", () =>
 test("buildReport explains a missing usage database and failed quota lookups without inventing numbers", () => {
   const report = buildReport({ snapshot: null, quotas: [{ ok: false, source: "deepseek", label: "DeepSeek", error: "http-401", fetchedAt: 0 }], now: 0 });
   assert.match(report, /用量统计：不可用/);
-  assert.match(report, /DeepSeek：查询失败（http-401）/);
+  assert.match(report, /DeepSeek：查询失败：Key 无效或没有权限，到 ZCode 的 provider 设置里检查（http-401）/);
+  // 认不出的错误码：只说查询失败并保留原码
+  assert.match(buildReport({ snapshot: null, quotas: [{ ok: false, source: "x", label: "X", error: "weird-1", fetchedAt: 0 }], now: 0 }), /X：查询失败（weird-1）/);
+  // 来源自己给了一句话的原因（如 magpie 读不出某个账号）：照它说的写
+  assert.match(buildReport({ snapshot: null, quotas: [{ ok: false, source: "magpie@x", label: "ZCode · ZCode", error: "source-error", message: "this account has no GLM Coding Plan", fetchedAt: 0 }], now: 0 }), /ZCode · ZCode：查询失败：this account has no GLM Coding Plan/);
   assert.doesNotMatch(report, /¥0/);
 });
 
-test("readPluginOptions reads this plugin's options from the CLI config", (t) => {
+test("readPluginOptions reads this plugin's options from the CLI config and its secrets file", (t) => {
   const home = mkdtempSync(join(tmpdir(), "usage-hub-home-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   assert.deepEqual(readPluginOptions(home), {});
   mkdirSync(join(home, ".zcode", "cli"), { recursive: true });
   writeFileSync(join(home, ".zcode", "cli", "config.json"), JSON.stringify({ plugins: { options: { "zcode-usage-meter": { bigmodelApiKey: "k" } } } }));
   assert.deepEqual(readPluginOptions(home), { bigmodelApiKey: "k" });
+  // 从市场装出来后 id 带市场后缀；别的插件的设置不碰
+  writeFileSync(join(home, ".zcode", "cli", "config.json"), JSON.stringify({ plugins: { options: { "zcode-usage-meter@zcode-usage-meter-market": { dataRoot: "D:/x" }, "zcode-usage-tokens@zcode-usage-meter-market": { includeSubagents: true }, "zcode-usage-meter": { bigmodelApiKey: "k" } } } }));
+  assert.deepEqual(readPluginOptions(home), { bigmodelApiKey: "k", dataRoot: "D:/x" });
+  // 标了 sensitive 的项（Key、AccessKey）存在 plugin-secrets.json 里
+  writeFileSync(join(home, ".zcode", "cli", "plugin-secrets.json"), JSON.stringify({ version: 1, user: { "zcode-usage-meter@zcode-usage-meter-market": { "aliyunAccessKeyId": "id", "aliyunAccessKeySecret": "secret" }, "other@market": { "deepseekApiKey": "nope" } }, workspaces: {} }));
+  assert.deepEqual(readPluginOptions(home), { bigmodelApiKey: "k", dataRoot: "D:/x", aliyunAccessKeyId: "id", aliyunAccessKeySecret: "secret" });
 });

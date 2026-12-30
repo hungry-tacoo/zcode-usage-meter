@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -35,6 +36,8 @@ const twoSeats = {
 };
 const session = (sessionId) => ({ sessionId, workspace: "ws", isDraft: false, focused: true });
 const GLM = { providerId: "account:bigmodel-individual-coding-plan", modelId: "glm-5.4" };
+// 一个没有额度来源的 provider：会话跑在它上面时胶囊退回「轮数 · 步数 · 速率」（统计类用例用它）
+const PLAIN = { providerId: "plain", modelId: "plain-model" };
 
 // extensionVersion / extensionPath / activateOptions 只给「有新版本」的用例用：让插件看起来像从本项目的 GitHub 市场装出来的。
 async function setup(t, { version = "4.2.1", locale = "zh-CN", visible = ["sess-a"], fx = null, settings = {}, config = providerConfig, context = {}, hidden = null, respond = null, models: modelList = [{ providerId: "account:bigmodel-individual-coding-plan", modelId: "glm-5.4" }], extensionVersion = "1.1.0", extensionPath = null, activateOptions = {} } = {}) {
@@ -179,9 +182,8 @@ test("activation writes an app placeholder and restores each visible session fro
   const h = await setup(t, { fx: seededDb(), visible: ["sess-a", "sess-b"] });
   assert.ok(h.last("app").text.length <= STATUS_MAX);
   assert.match(h.last("app").text, /^— 轮 · — tok\/s$/);
-  // sess-a：1 轮已结束；速率取库内最近有效段；当前 provider 来自 context（未设置时退库内记录）
-  // DeepSeek 是余额类来源，没有额度窗口：胶囊退回「轮数 · 步数 · 速率」，卡片显示余额
-  assert.equal(h.last("sess-a").text, "1 轮 2 步 · 50 tok/s");
+  // sess-a：DeepSeek 是余额类来源，没有额度窗口：胶囊直接写余额；¥0.61 低于默认的提醒线 5，带 🟠。卡片是余额明细
+  assert.equal(h.last("sess-a").text, "🟠¥0.61");
   assert.equal(h.last("sess-a").tooltip, balanceCard);
   // sess-b 没有任何请求、context 也没有 provider：不知道当前 provider，就没有额度可显示
   assert.equal(h.last("sess-b").text, "2 轮 · — tok/s");
@@ -192,9 +194,9 @@ test("activation writes an app placeholder and restores each visible session fro
 });
 
 test("streaming events drive the live rate and leave the card unchanged", async (t) => {
-  const h = await setup(t, { fx: seededDb() });
+  const h = await setup(t, { fx: seededDb(), context: { "sess-a": PLAIN } });
   const before = h.last("sess-a").tooltip;
-  await h.generate("sess-a", "streaming", 42.1, { timeToFirstTokenMs: 900 });
+  await h.generate("sess-a", "streaming", 42.1, { timeToFirstTokenMs: 900, model: PLAIN });
   assert.equal(h.last("sess-a").text, "1 轮 2 步 · 42 tok/s");
   // 卡片只有额度一行，不跟着速率变
   assert.equal(h.last("sess-a").tooltip, before);
@@ -202,14 +204,69 @@ test("streaming events drive the live rate and leave the card unchanged", async 
 });
 
 test("the final event refreshes statistics and quota", async (t) => {
+  const h = await setup(t, { fx: seededDb(), context: { "sess-a": PLAIN } });
+  await h.generate("sess-a", "streaming", 42.1, { timeToFirstTokenMs: 900, model: PLAIN });
+  await h.generate("sess-a", "final", 39.8, { timeToFirstTokenMs: 900, model: PLAIN });
+  assert.equal(h.last("sess-a").text, "1 轮 2 步 · 40 tok/s");
+  assertLimits(h);
+});
+
+test("a balance session's chip shows the balance itself, and the final event reads it again", async (t) => {
   const h = await setup(t, { fx: seededDb() });
   const before = h.calls.length;
   await h.generate("sess-a", "streaming", 42.1, { timeToFirstTokenMs: 900 });
   await h.generate("sess-a", "final", 39.8, { timeToFirstTokenMs: 900 });
-  assert.equal(h.last("sess-a").text, "1 轮 2 步 · 40 tok/s");
+  // 余额不是「占周期的百分之几」：胶囊直接写余额，低于提醒线时带 🟠
+  assert.equal(h.last("sess-a").text, "🟠¥0.61");
   assert.equal(h.last("sess-a").tooltip, balanceCard);
   assert.ok(h.calls.length >= before && h.calls.every((call) => call.url === "https://api.deepseek.com/user/balance"));
   assertLimits(h);
+});
+
+test("a low balance gets an orange dot, an empty one a red dot", async (t) => {
+  const balance = (total) => (url) => (url.includes("deepseek") ? { balance_infos: [{ currency: "CNY", total_balance: total, granted_balance: "0.00", topped_up_balance: total }] } : null);
+  const levelOf = async (h) => (await h.tools().quota.run({}, { view: { sessionId: "sess-a" } })).results[0].level;
+  await t.test("inside the line (host default 5): ¥0.61 → 🟠, level low", async (t) => {
+    const h = await setup(t, { fx: seededDb(), settings: { lowBalance: 5 } });
+    assert.equal(h.last("sess-a").text, "🟠¥0.61");
+    assert.equal(await levelOf(h), "low");
+    assertLimits(h);
+  });
+  // 宿主不一定把 manifest 里的默认值写进设置：没设、或设的不是数字，都按 manifest 的默认值来
+  await t.test("unset, or not a number: the manifest's default applies", async (t) => {
+    const manifest = JSON.parse(readFileSync(new URL("../plugins/zcode-usage-meter/.zcode-plugin/plugin.json", import.meta.url), "utf8"));
+    assert.equal(manifest.userConfig.lowBalance.default, 5);
+    const unset = await setup(t, { fx: seededDb() });
+    assert.equal(unset.last("sess-a").text, "🟠¥0.61");
+    assert.equal(await levelOf(unset), "low");
+    const words = await setup(t, { fx: seededDb(), settings: { lowBalance: "five" } });
+    assert.equal(words.last("sess-a").text, "🟠¥0.61");
+    assertLimits(unset); assertLimits(words);
+  });
+  await t.test("above the line: ¥23.50 → no dot, level null", async (t) => {
+    const h = await setup(t, { fx: seededDb(), settings: { lowBalance: 5 }, respond: balance("23.50") });
+    assert.equal(h.last("sess-a").text, "¥23.50");
+    assert.equal(await levelOf(h), null);
+    assertLimits(h);
+  });
+  await t.test("the line may come as text from the host", async (t) => {
+    const h = await setup(t, { fx: seededDb(), settings: { lowBalance: "100" }, respond: balance("23.50") });
+    assert.equal(h.last("sess-a").text, "🟠¥23.50");
+    assert.equal(await levelOf(h), "low");
+    assertLimits(h);
+  });
+  await t.test("line 0 = no line: ¥0.61 → no dot", async (t) => {
+    const h = await setup(t, { fx: seededDb(), settings: { lowBalance: 0 } });
+    assert.equal(h.last("sess-a").text, "¥0.61");
+    assert.equal(await levelOf(h), null);
+    assertLimits(h);
+  });
+  await t.test("¥0.00 is red whatever the line", async (t) => {
+    const h = await setup(t, { fx: seededDb(), respond: balance("0.00") });
+    assert.equal(h.last("sess-a").text, "🔴¥0.00");
+    assert.equal(await levelOf(h), "empty");
+    assertLimits(h);
+  });
 });
 
 test("a provider switch moves the quota to the matching source", async (t) => {
@@ -290,9 +347,10 @@ test("the session's model decides which seat is worth switching to", async (t) =
     context: { "sess-a": { providerId: "seat-a", modelId: "glm-5.4" } },
     models: [{ providerId: "seat-a", modelId: "glm-5.4" }, { providerId: "seat-b", modelId: "glm-5.4" }, { providerId: "seat-b", modelId: "glm-5.3" }],
   });
-  assert.equal(both.last("sess-a").text, "🔴5h 5% 🟢周 90%");
+  // 胶囊把建议写了进去：只留卡住人的 5h 窗口 +「换 席位名」（文字，不用箭头符号）。这个名字很长：「换到」放不下，逐个词截到「BigModel…」、再用更短的「换」才放得下（短名字见 format.test.mjs）
+  assert.equal(both.last("sess-a").text, "🔴5% 换 BigModel…");
   // 悬停卡片：额度一行 + 建议一行 + 引导行
-  assert.equal(both.last("sess-a").tooltip, "5小时 剩余5% · 本周 剩余90%\n↷ 建议换到 BigModel Coding Plan（5h 剩余 62%）\n\n点击打开用量面板 →");
+  assert.equal(both.last("sess-a").tooltip, "5小时 剩余5% · 本周 剩余90%\n建议换到 BigModel Coding Plan（5h 剩余 62%）\n\n点击打开用量面板 →");
   const quota = await both.tools().quota.run({}, { view: { sessionId: "sess-a" } });
   assert.equal(quota.switchTo.source, quota.results[1].source);
   assert.deepEqual([quota.switchTo.label, quota.switchTo.window, quota.switchTo.percentRemaining, quota.switchTo.resetAt], ["BigModel Coding Plan", { zh: "5h", en: "5h" }, 0.62, null]);
@@ -321,12 +379,210 @@ test("the session's model decides which seat is worth switching to", async (t) =
     models: [{ providerId: "seat-a", modelId: "glm-5.4" }, { providerId: "seat-b", modelId: "glm-5.4" }],
   });
   assert.equal((await roomy.tools().quota.run({}, { view: { sessionId: "sess-a" } })).switchTo, null);
+  assert.equal(roomy.last("sess-a").text, "🟢5h 62% 🟢周 91%");
   assert.equal(roomy.last("sess-a").tooltip, "5小时 剩余62% · 本周 剩余91%\n\n点击打开用量面板 →");
+});
+
+test("an Alibaba Cloud Model Studio session shows the account balance once an AccessKey pair is configured", async (t) => {
+  // ZCode 里的百炼 provider：只有模型 Key，查不了余额
+  const bailian = { schemaVersion: 1, config: { providerConfigRules: { providerRules: [
+    { providerId: "qwen-alibaba-model-studio-cn", templateId: "qwen-alibaba-model-studio-cn", providerName: "百炼",
+      config: { access: { type: "api-key", apiKey: "model-key" }, api: { baseUrl: "https://dashscope.aliyuncs.com/apps/anthropic" } } },
+  ] } } };
+  const balance = { Code: "200", Success: true, Data: { AvailableAmount: "88.50", AvailableCashAmount: "88.50", CreditAmount: "0.00", Currency: "CNY" }, RequestId: "r" };
+  const respond = (url) => (url.startsWith("https://business.aliyuncs.com/") ? balance : null);
+  const model = { providerId: "qwen-alibaba-model-studio-cn", modelId: "qwen3-max" };
+  // 没填 AccessKey：不发任何请求，悬停卡片说明缺的是 AccessKey（不是模型 Key）
+  const bare = await setup(t, { fx: seededDb(), config: bailian, respond, context: { "sess-a": model }, models: [] });
+  assert.equal(bare.last("sess-a").tooltip, "阿里云百炼 未配置 AccessKey\n\n点击打开用量面板 →");
+  assert.equal(bare.calls.filter((call) => String(call.url).includes("aliyuncs")).length, 0);
+  // 只填了一半也不行
+  const half = await setup(t, { fx: seededDb(), config: bailian, respond, context: { "sess-a": model }, models: [], settings: { aliyunAccessKeyId: "LTAI_example" } });
+  assert.equal(half.calls.filter((call) => String(call.url).includes("aliyuncs")).length, 0);
+  assert.match(half.last("sess-a").tooltip, /未配置 AccessKey/);
+  // 填了一对 AccessKey：只向费用中心发一个请求，不带 Authorization 头；请求里只有 AccessKey ID 与签名，没有 Secret，也没有模型 Key
+  const keyed = await setup(t, {
+    fx: seededDb(), config: bailian, respond, context: { "sess-a": model }, models: [],
+    settings: { aliyunAccessKeyId: "LTAI_example", aliyunAccessKeySecret: "secret-example" },
+  });
+  const call = keyed.calls.find((entry) => String(entry.url).startsWith("https://business.aliyuncs.com/"));
+  assert.ok(call, keyed.calls.map((entry) => entry.url).join());
+  const url = new URL(call.url);
+  assert.deepEqual([url.searchParams.get("AccessKeyId"), url.searchParams.get("Action"), url.searchParams.get("Version")], ["LTAI_example", "QueryAccountBalance", "2017-12-14"]);
+  assert.ok(url.searchParams.get("Signature"));
+  assert.equal(call.init.headers, undefined);
+  assert.ok(!call.url.includes("secret-example") && !call.url.includes("model-key"));
+  assert.ok(!JSON.stringify([...keyed.updates]).includes("secret-example") && !JSON.stringify([...keyed.updates]).includes("LTAI_example"));
+  assert.equal(keyed.last("sess-a").tooltip, "余额 ¥88.50（现金 ¥88.50 · 信控 ¥0.00）\n\n点击打开用量面板 →");
+  const quota = await keyed.tools().quota.run({}, { view: { sessionId: "sess-a" } });
+  assert.deepEqual([quota.currentSource, quota.currentSourceId, quota.providerKnown], ["aliyun", "aliyun", true]);
+  assert.deepEqual(quota.results.map((result) => [result.source, result.ok, result.display.zh]), [["aliyun", true, "¥88.50"]]);
+  // 这一对设置可以在面板里保存
+  assert.deepEqual(await keyed.tools().saveSettings.run({ key: "aliyunAccessKeySecret", value: "another" }), { saved: true, key: "aliyunAccessKeySecret" });
+  assert.deepEqual(keyed.settingsUpdates.at(-1), { values: { aliyunAccessKeySecret: "another" } });
+});
+
+// 一个 5 小时窗口的席位响应：剩 left（比例），窗口在 resetAt 重置
+function fiveHourSeat(left, resetAt) {
+  return { code: 200, data: { limits: [{ type: "CREDIT_LIMIT", unit: 3, number: 5, usage: 2000, currentValue: Math.round(2000 * (1 - left)), remaining: Math.round(2000 * left), percentage: 100 - left * 100, nextResetTime: resetAt }] } };
+}
+
+test("the reset countdown reaches the chip and the hover card once a window is nearly spent", async (t) => {
+  const clock = { at: 1_700_000_000_000 };
+  const respond = (url) => (url.includes("bigmodel") ? fiveHourSeat(0.05, clock.at + 42 * 60_000) : null);
+  const h = await setup(t, { fx: seededDb(), respond, settings: { bigmodelApiKey: "manual-glm" }, context: { "sess-a": GLM }, activateOptions: { now: () => clock.at } });
+  assert.equal(h.last("sess-a").text, "🔴5h 5% ↻42m");
+  assert.equal(h.last("sess-a").tooltip, "5小时 剩余5%\n↻ 重置 5h 42m 后\n\n点击打开用量面板 →");
+  assertLimits(h);
+});
+
+test("as the quota drops, the hover card and the dashboard data carry no 'runs out in about' estimate", async (t) => {
+  // 「还能用多久」的预估已删掉：悬停卡片只有额度与重置两行，quota 工具的返回里也没有 trends
+  const clock = { at: 1_700_000_000_000 };
+  const resetAt = clock.at + 2 * 3_600_000;
+  let left = 0.95;
+  const respond = (url) => (url.includes("bigmodel") ? fiveHourSeat(left, resetAt) : null);
+  const h = await setup(t, { fx: seededDb(), respond, settings: { bigmodelApiKey: "manual-glm" }, context: { "sess-a": GLM }, activateOptions: { now: () => clock.at } });
+  assert.equal(h.last("sess-a").tooltip, "5小时 剩余95%\n↻ 重置 5h 2h 后\n\n点击打开用量面板 →");
+  clock.at += 10 * 60_000;
+  left = 0.7;
+  const quota = await h.tools().quota.run({}, { view: { sessionId: "sess-a" } });
+  assert.equal(h.last("sess-a").tooltip, "5小时 剩余70%\n↻ 重置 5h 1h50m 后\n\n点击打开用量面板 →");
+  assert.equal(Object.hasOwn(quota, "trends"), false);
+  assertLimits(h);
+});
+
+test("the dashboard data names the configured providers that have no card, and why", async (t) => {
+  const config = { schemaVersion: 1, config: { providerConfigRules: { providerRules: [
+    seat("seat-a", "Seat A", "key-a"),
+    rule("account:bigmodel-individual-coding-plan", { providerName: "Locked", config: { access: { type: "api-key", apiKey: "enc:v2:AAAA" } } }),
+    rule("my-gateway", { templateId: null, providerName: "my-gateway", config: { access: { type: "api-key", apiKey: "dummy" }, api: { baseUrl: "http://127.0.0.1:8080" } } }),
+    rule("qwen-alibaba-model-studio-cn", { templateId: "qwen-alibaba-model-studio-cn", providerName: "百炼", config: { access: { type: "api-key", apiKey: "model-key" }, api: { baseUrl: "https://dashscope.aliyuncs.com/apps/anthropic" } } }),
+  ] } } };
+  const respond = (url) => (url.includes("bigmodel") ? glmOne : null);
+  const h = await setup(t, { fx: seededDb(), config, respond, context: { "sess-a": { providerId: "my-gateway", modelId: "whatever" } }, models: [] });
+  const quota = await h.tools().quota.run({}, { view: { sessionId: "sess-a" } });
+  // 配了明文 Key 的 Seat A 有卡片，不列；其余三个各写原因，当前会话正在用的标出来
+  assert.deepEqual(quota.unlisted, [
+    { providerId: "account:bigmodel-individual-coding-plan", name: "Locked", current: false, reason: "encrypted-key", source: "glm-plan" },
+    { providerId: "my-gateway", name: "my-gateway", current: true, reason: "local-gateway", host: "127.0.0.1" },
+    { providerId: "qwen-alibaba-model-studio-cn", name: "百炼", current: false, reason: "needs-access-key", source: "aliyun" },
+  ]);
+  // 填了 AccessKey 之后百炼有了卡片，不再列
+  const keyed = await setup(t, { fx: seededDb(), config, respond, models: [], settings: { aliyunAccessKeyId: "LTAI_example", aliyunAccessKeySecret: "secret-example" } });
+  const after = await keyed.tools().quota.run({}, { view: { sessionId: "sess-a" } });
+  assert.deepEqual(after.unlisted.map((item) => [item.providerId, item.reason]), [["account:bigmodel-individual-coding-plan", "encrypted-key"], ["my-gateway", "local-gateway"]]);
+  assert.ok(after.results.some((result) => result.source === "aliyun"));
+});
+
+test("a session routed through magpie shows the upstream account's credits and never suggests switching seats", async (t) => {
+  // ZCode 里只有一个叫 magpie 的 provider，模型是 workbuddy/glm-5.3 这种「上游 / 模型」写法
+  const config = { schemaVersion: 1, config: { providerConfigRules: { providerRules: [
+    rule("magpie", { templateId: null, providerName: "magpie", config: { access: { type: "api-key", apiKey: "caller" }, api: { baseUrl: "http://127.0.0.1:3425" } } }),
+  ] } } };
+  const now = Date.now();
+  const at = (ms) => new Date(ms).toISOString();
+  const gateway = () => ({ object: "list", data: [
+    // 账号 A 是 magpie 最近用过的（lastServedAt 最新）：胶囊显示它的总积分。重置在 6 天多以后，不带上倒计时
+    { provider: "workbuddy", name: "WorkBuddy", plan: "Free plan", user: "A", readAt: at(now), lastServedAt: at(now - 3_600_000), windows: [
+      { name: "Total credits", used: 97, remaining: 3, resetsAt: at(now + 6 * 86_400_000 + 15 * 3_600_000 + 20 * 60_000), amount: 3201, limit: 3300, unit: "credits" },
+    ] },
+    // 账号 B 还剩 60%：也不弹「建议换席位」——magpie 自己会换账号，用户在模型选择器里选不到它
+    { provider: "workbuddy", name: "WorkBuddy", plan: "Free plan", user: "B", readAt: at(now), lastServedAt: at(now - 5 * 86_400_000), windows: [
+      { name: "Total credits", used: 40, remaining: 60, resetsAt: at(now + 6 * 86_400_000), amount: 1320, limit: 3300, unit: "credits" },
+    ] },
+    { provider: "trae-cn", name: "Trae CN", plan: "Credits", user: "T", windows: [{ name: "Credits", used: 52.78, remaining: 47.22, resetsAt: at(now + 2 * 3_600_000 + 10 * 60_000), amount: 1161.21, limit: 2200, unit: "credits" }] },
+  ] });
+  const respond = (url) => (url.includes("/v1/magpie/quotas") ? gateway() : null);
+  const h = await setup(t, { fx: seededDb(), config, respond, context: { "sess-a": { providerId: "magpie", modelId: "workbuddy/glm-5.3" } }, models: [{ providerId: "magpie", modelId: "workbuddy/glm-5.3" }] });
+  assert.equal(h.last("sess-a").text, "🔴总积分 3%");
+  assert.equal(h.last("sess-a").tooltip, "总积分 剩余3%\n↻ 重置 总积分 6d 15h 后\n\n点击打开用量面板 →");
+  const quota = await h.tools().quota.run({}, { view: { sessionId: "sess-a" } });
+  assert.deepEqual([quota.currentSource, quota.currentSourceId, quota.switchTo, quota.unlisted], ["magpie", quota.results[0].source, null, []]);
+  assert.deepEqual(quota.results.map((result) => [result.label, result.ok]), [["WorkBuddy · A", true], ["WorkBuddy · B", true], ["Trae CN · T", true]]);
+  assert.equal((await h.tools().snapshot.run({}, { view: { sessionId: "sess-a" } })).seat, "WorkBuddy · A");
+  assertLimits(h);
+  // 换成 Trae 的模型：胶囊跟着换成 Trae 账号的积分
+  h.contexts["sess-a"] = { providerId: "magpie", modelId: "trae-cn/deepseek-v4.1-flash" };
+  await h.switchTo(["sess-a"]);
+  assert.equal(h.last("sess-a").text, "🟢积分 47%");
+  assert.match(h.last("sess-a").tooltip, /^积分 剩余47%\n↻ 重置 积分 2h\d+m 后\n\n点击打开用量面板 →$/);
+});
+
+test("a WorkBuddy account whose credits do not reset shows the credits left in the chip, not a percentage", async (t) => {
+  // 真实形状（2026-12-30 实测）：基础积分随套餐周期重置、加量积分不重置。合计是存量——「百分之几」不是任何一个周期的百分之几，
+  // 胶囊直接写还剩多少积分；悬停卡片写数量和两个池子，没有「重置」那一行（合计并不整体重置）
+  const now = Date.now();
+  const at = (ms) => new Date(ms).toISOString();
+  const gateway = () => ({ object: "list", data: [
+    { provider: "workbuddy", name: "WorkBuddy", plan: "Free plan", user: "A", readAt: at(now), windows: [
+      { name: "Credits", used: 100, remaining: 0, resetsAt: at(now + 86_400_000), amount: 500, limit: 500, unit: "credits", aside: true },
+      { name: "Extra credits", used: 96.7, remaining: 3.3, amount: 3191, limit: 3300, unit: "credits", aside: true },
+      { name: "Total credits", used: 97, remaining: 3, resetsAt: at(now + 86_400_000), amount: 3691, limit: 3800, unit: "credits" },
+    ] },
+  ] });
+  const config = { schemaVersion: 1, config: { providerConfigRules: { providerRules: [
+    rule("magpie", { templateId: null, providerName: "magpie", config: { access: { type: "api-key", apiKey: "caller" }, api: { baseUrl: "http://127.0.0.1:3425" } } }),
+  ] } } };
+  const respond = (url) => (url.includes("/v1/magpie/quotas") ? gateway() : null);
+  const h = await setup(t, { fx: seededDb(), config, respond, context: { "sess-a": { providerId: "magpie", modelId: "workbuddy/glm-5.3" } }, models: [{ providerId: "magpie", modelId: "workbuddy/glm-5.3" }] });
+  // 剩余 =（500 − 500）+（3,300 − 3,191）= 109 积分（合计 500 + 3,300 = 3,800）
+  assert.equal(h.last("sess-a").text, "109 积分");
+  assert.match(h.last("sess-a").tooltip, /^总积分 剩余 109 \/ 3,800 积分（基础积分 0 \/ 500 · \S+ 后重置 · 加量积分 109 \/ 3,300 · 不重置）\n\n点击打开用量面板 →$/);
+  assertLimits(h);
+});
+
+test("the dashboard header gets the current seat and model instead of a session id, and failures are explained in plain words", async (t) => {
+  // 会话在席位 A 上；席位 A 的响应不是额度形状 → 解析失败
+  const respond = (url, init) => (url.includes("bigmodel") ? (init.headers.Authorization === "Bearer key-a" ? {} : glmOne) : null);
+  const h = await setup(t, { fx: seededDb(), config: twoSeats, respond, context: { "sess-a": { providerId: "seat-a", modelId: "glm-5.4" } }, models: [] });
+  const snapshot = await h.tools().snapshot.run({}, { view: { sessionId: "sess-a" } });
+  assert.deepEqual([snapshot.seat, snapshot.model], ["BigModel Coding Plan 2", "glm-5.4"]);
+  // 悬停卡片说人话并保留原码
+  assert.equal(h.last("sess-a").tooltip, "GLM Coding Plan 查询失败：接口返回了认不出的数据，插件可能需要更新（parse）\n\n点击打开用量面板 →");
+  // 会话不在任何已识别的席位上：席位名为空，面板退回显示模型或会话 id
+  const bare = await setup(t, { fx: seededDb(), respond, context: { "sess-a": { providerId: "unknown-provider", modelId: "m-1" } }, models: [] });
+  const unknown = await bare.tools().snapshot.run({}, { view: { sessionId: "sess-a" } });
+  assert.deepEqual([unknown.seat, unknown.model], [null, "m-1"]);
 });
 
 // ── 有新版本时提醒 ──
 // 搭一个「像从本项目的 GitHub 市场装出来的」环境：假的家目录（带插件市场注册表）+ 形状正确的插件路径。
 // 注册表和路径都在临时目录里，绝不碰真实的 ~/.zcode。
+test("a key rotated in ZCode is picked up without a restart; the panel's reload button re-reads on demand", async (t) => {
+  const keyTag = (apiKey) => createHash("sha256").update(apiKey).digest("hex").slice(0, 8);
+  const respond = (url) => (url.includes("bigmodel") ? glmTwo(20, 70) : null);
+  const h = await setup(t, { fx: seededDb(), config: twoSeats, respond, context: { "sess-a": { providerId: "seat-b", modelId: "glm-5.3" } } });
+  const configFile = join(h.values.dataRoot, ".zcode", "v2", "provider_config.json");
+  const view = { view: { sessionId: "sess-a" } };
+  const before = await h.tools().quota.run({}, view);
+  assert.deepEqual(before.results.map((result) => result.source), [`glm-plan@${keyTag("key-a")}`, `glm-plan@${keyTag("key-b")}`]);
+  assert.deepEqual([before.currentSourceId, before.keysChangedAt], [`glm-plan@${keyTag("key-b")}`, null]);
+  // ZCode 改写了配置文件、但 Key 没变（它自己也会时不时写这个文件）：文件变了就重新读一遍，规则没变不算变化
+  writeFileSync(configFile, JSON.stringify(twoSeats, null, 2));
+  await h.intervals.at(-1).fn();
+  await h.settle();
+  const same = await h.tools().quota.run({}, view);
+  assert.deepEqual([same.keysChangedAt, same.results.map((result) => result.source)], [null, before.results.map((result) => result.source)]);
+  // 用户在 ZCode 里给当前席位换了一把 Key：下一轮定时刷新就换成新 Key 的实例，之后的请求带的是新 Key，胶囊照常显示这个席位
+  const rotated = { ...twoSeats, config: { providerConfigRules: { providerRules: [seat("seat-a", "BigModel Coding Plan 2", "key-a"), seat("seat-b", "BigModel Coding Plan", "key-b-rotated")] } } };
+  writeFileSync(configFile, JSON.stringify(rotated));
+  await h.intervals.at(-1).fn();
+  await h.settle();
+  const after = await h.tools().quota.run({}, view);
+  assert.deepEqual(after.results.map((result) => result.source), [`glm-plan@${keyTag("key-a")}`, `glm-plan@${keyTag("key-b-rotated")}`]);
+  assert.deepEqual([after.currentSourceId, Number.isFinite(after.keysChangedAt)], [`glm-plan@${keyTag("key-b-rotated")}`, true]);
+  assert.equal(h.calls.filter((call) => call.url.includes("bigmodel")).at(-1).init.headers.Authorization, "Bearer key-b-rotated");
+  assert.match(h.last("sess-a").text, /5h 80%/);
+  // 面板的「重新读取 Key」：立刻重读一遍。这次没有变化；返回带 Key 的来源个数
+  const reload = await h.tools().reloadKeys.run({});
+  assert.deepEqual([reload.reloaded, reload.changed, reload.sources], [true, false, 2]);
+  // 点的时候恰好又换了回来：算变化
+  writeFileSync(configFile, JSON.stringify(twoSeats));
+  const again = await h.tools().reloadKeys.run({});
+  assert.deepEqual([again.changed, again.sources, (await h.tools().quota.run({}, view)).currentSourceId], [true, 2, `glm-plan@${keyTag("key-b")}`]);
+});
+
 const PUBLISHED = "hungry-tacoo/zcode-usage-meter";
 const MANIFEST_URL = `https://raw.githubusercontent.com/${PUBLISHED}/main/marketplace.json`;
 const publishedManifest = (version) => ({ name: "zcode-usage-meter-market", plugins: [{ name: "zcode-usage-meter", version }, { name: "zcode-usage-tokens", version: "99.0.0" }] });
@@ -367,8 +623,9 @@ test("a newer published version is reported to the dashboard and the hover card;
   // 额度接口的请求照旧只发给厂商；检查更新的请求不和它们混在一起
   // 额度接口的请求照旧只发给厂商；检查更新的请求不和它们混在一起
   assert.ok(h.calls.every((call) => !String(call.url).includes("github")), h.calls.map((call) => call.url).join());
-  // 查到之后悬停卡片多了一行
-  assert.equal(h.last("sess-a").tooltip, "余额 ¥0.61（充值 ¥0.61 · 赠送 ¥0.00）\n↑ 有新版本 1.2.0：在 设置 → 插件 里更新\n\n点击打开用量面板 →");
+  // 查到之后悬停卡片多了一行；胶囊的文字在这一分钟里换成「↑ 新版本 1.2.0」，不悬停也看得到
+  assert.equal(h.last("sess-a").tooltip, "余额 ¥0.61（充值 ¥0.61 · 赠送 ¥0.00）\n↑ 有新版本 1.2.0：点开面板一键更新，或到 设置 → 插件\n\n点击打开用量面板 →");
+  assert.equal(h.last("sess-a").text, "↑ 新版本 1.2.0");
   // 面板工具带回版本信息
   const quota = await h.tools().quota.run({}, { view: { sessionId: "sess-a" } });
   await h.settle();
@@ -403,7 +660,7 @@ test("with no newer version, or offline, the plugin behaves exactly as before", 
   await offline.settleUpdate();
   assert.equal((await offline.tools().quota.run({}, { view: { sessionId: "sess-a" } })).updateTo, null);
   // 额度、悬停卡片都和没有这个功能时一样
-  assert.equal(offline.last("sess-a").text, "1 轮 2 步 · 50 tok/s");
+  assert.equal(offline.last("sess-a").text, "🟠¥0.61");
   assert.equal(offline.last("sess-a").tooltip, "余额 ¥0.61（充值 ¥0.61 · 赠送 ¥0.00）\n\n点击打开用量面板 →");
   assert.equal(offline.warnings.filter((message) => /could not check for updates/.test(message)).length, 1, offline.warnings.join("\n"));
   assert.match(offline.warnings.find((message) => /could not check for updates/.test(message)), /fetch failed/);
@@ -457,6 +714,100 @@ test("the update the extension reported reaches the dashboard data", async (t) =
   const quota = await h.tools().quota.run({}, { view: { sessionId: "sess-a" } });
   // 面板是另一段代码（dashboard/index.html），它怎么画由 tests/dashboard.test.mjs 负责；这里只确认数据到位
   assert.deepEqual([quota.updateTo?.version, quota.currentVersion], ["1.2.0", "1.1.0"]);
+});
+
+// ── 面板里的「更新」按钮 ──
+// 更新命令本身（怎么找到 ZCode 的命令行、怎么解析输出）由 tests/self-update.test.mjs 负责；这里注入一个假的，只看扩展端怎么用它。
+const published = (version) => async () => new Response(JSON.stringify(publishedManifest(version)), { status: 200 });
+
+test("the dashboard's update button installs the new version through ZCode's own update command, then asks for a restart", async (t) => {
+  const install = fakeInstall(t);
+  let manifestCalls = 0;
+  const runs = [];
+  let outcome = { ok: true, version: "1.2.0", previousVersion: "1.1.0", changed: true };
+  const h = await setup(t, {
+    fx: seededDb(), extensionPath: install.path,
+    activateOptions: { home: install.home, firstUpdateCheckMs: 0, fetch: async () => { manifestCalls++; return published("1.2.0")(); },
+      selfUpdater: { run: async () => { runs.push(1); return outcome; } } },
+  });
+  await h.settleUpdate();
+  // 没点按钮之前：更新命令一次都没跑
+  assert.equal(runs.length, 0);
+  assert.equal((await h.tools().quota.run({}, { view: { sessionId: "sess-a" } })).updateTo.version, "1.2.0");
+  // 点了按钮：跑一次；结果带上「需要重启」
+  const result = await h.tools().update.run({}, { view: { sessionId: "sess-a" } });
+  await h.settle();
+  assert.deepEqual([result.ok, result.version, result.restartNeeded], [true, "1.2.0", true]);
+  assert.equal(runs.length, 1);
+  // 之后：面板数据与悬停卡片改成「已更新，重启生效」，胶囊也换成这句；不再催更新
+  const quota = await h.tools().quota.run({}, { view: { sessionId: "sess-a" } });
+  assert.deepEqual([quota.updateTo, quota.updatedTo, quota.updateBusy], [null, { version: "1.2.0" }, false]);
+  assert.equal(h.last("sess-a").tooltip, "余额 ¥0.61（充值 ¥0.61 · 赠送 ¥0.00）\n↑ 已更新到 1.2.0：重启 ZCode 后生效\n\n点击打开用量面板 →");
+  assert.equal(h.last("sess-a").text, "已更新 重启生效");
+  // 运行的还是旧版本号，再检查一次只会又报同一个版本：更新过之后不再检查
+  await h.tools().quota.run({}, { view: { sessionId: "sess-a" } });
+  await h.settleUpdate();
+  assert.equal(manifestCalls, 1);
+  // 再点一次：不重复跑，仍然提示重启
+  assert.deepEqual(await h.tools().update.run({}, { view: { sessionId: "sess-a" } }), { ok: true, version: "1.2.0", changed: false, restartNeeded: true });
+  assert.equal(runs.length, 1);
+});
+
+test("a failed update keeps the reminder, carries ZCode's reason and can be retried", async (t) => {
+  const install = fakeInstall(t);
+  const runs = [];
+  // ZCode 的 --json 输出解析后的形状（2026-12-24 实测的失败：GitHub 归档拉不下来）
+  let outcome = { ok: false, error: "failed", detail: "plugin_archive_fetch_failed: Failed to materialize public GitHub plugin source archive https://github.com/hungry-tacoo/zcode-usage-meter.git: fetch failed" };
+  const h = await setup(t, {
+    fx: seededDb(), extensionPath: install.path,
+    activateOptions: { home: install.home, firstUpdateCheckMs: 0, fetch: published("1.2.0"), selfUpdater: { run: async () => { runs.push(1); return outcome; } } },
+  });
+  await h.settleUpdate();
+  const failed = await h.tools().update.run({}, { view: { sessionId: "sess-a" } });
+  assert.deepEqual(failed, { ...outcome, restartNeeded: false });
+  const quota = await h.tools().quota.run({}, { view: { sessionId: "sess-a" } });
+  assert.deepEqual([quota.updateTo, quota.updatedTo, quota.updateBusy], [{ version: "1.2.0" }, null, false]);
+  assert.match(h.last("sess-a").tooltip, /↑ 有新版本 1\.2\.0/);
+  // 再点一次会再试；这次成了
+  outcome = { ok: true, version: "1.2.0", previousVersion: "1.1.0", changed: true };
+  assert.equal((await h.tools().update.run({}, { view: { sessionId: "sess-a" } })).ok, true);
+  assert.equal(runs.length, 2);
+  assert.match(h.last("sess-a").tooltip, /↑ 已更新到 1\.2\.0/);
+  // 更新器自己抛错（不该发生）：不变成未处理拒绝，按失败处理
+  const broken = await setup(t, {
+    fx: seededDb(), extensionPath: install.path,
+    activateOptions: { home: install.home, firstUpdateCheckMs: 0, fetch: published("1.2.0"), selfUpdater: { run: async () => { throw new Error("boom"); } } },
+  });
+  await broken.settleUpdate();
+  assert.deepEqual(await broken.tools().update.run({}, { view: { sessionId: "sess-a" } }), { ok: false, error: "error", restartNeeded: false });
+});
+
+test("the update button refuses to run for a local checkout or someone else's fork, like the check itself", async (t) => {
+  const runs = [];
+  const selfUpdater = { run: async () => { runs.push(1); return { ok: true, version: "9.9.9", changed: true }; } };
+  const local = await setup(t, { fx: seededDb(), activateOptions: { firstUpdateCheckMs: 0, fetch: published("9.9.9"), selfUpdater } });
+  await local.settleUpdate();
+  assert.deepEqual(await local.tools().update.run({}, { view: { sessionId: "sess-a" } }), { ok: false, error: "not-published" });
+  const fork = fakeInstall(t, { repo: "someone-else/zcode-usage-meter" });
+  const other = await setup(t, { fx: seededDb(), extensionPath: fork.path, activateOptions: { home: fork.home, firstUpdateCheckMs: 0, fetch: published("9.9.9"), selfUpdater } });
+  await other.settleUpdate();
+  assert.deepEqual(await other.tools().update.run({}, { view: { sessionId: "sess-a" } }), { ok: false, error: "not-published" });
+  assert.equal(runs.length, 0);
+});
+
+test("a switch suggestion outranks the update flash on the chip", async (t) => {
+  const install = fakeInstall(t);
+  // 会话在席位 A（5 小时窗口剩 5%），席位 B 剩 62%：建议换席位；同时有新版本
+  const respond = (url, init) => (url.includes("bigmodel") ? (init.headers.Authorization === "Bearer key-b" ? glmTwo(38, 9) : glmTwo(95, 10)) : null);
+  const h = await setup(t, {
+    fx: seededDb(), extensionPath: install.path, config: twoSeats, respond,
+    context: { "sess-a": { providerId: "seat-a", modelId: "glm-5.4" } },
+    models: [{ providerId: "seat-a", modelId: "glm-5.4" }, { providerId: "seat-b", modelId: "glm-5.4" }],
+    activateOptions: { home: install.home, firstUpdateCheckMs: 0, fetch: published("1.2.0") },
+  });
+  await h.settleUpdate();
+  assert.match(h.last("sess-a").tooltip, /↑ 有新版本 1\.2\.0/);
+  assert.equal(h.last("sess-a").text, "🔴5% 换 BigModel…");
 });
 
 test("turning the checkForUpdates setting off stops the requests and clears the reminder", async (t) => {
@@ -564,12 +915,12 @@ test("hidden ids of seats that no longer exist are cleaned up on the next change
 });
 
 test("sessions keep their own numbers when the workbench changes", async (t) => {
-  const h = await setup(t, { fx: seededDb() });
+  const h = await setup(t, { fx: seededDb(), context: { "sess-a": PLAIN } });
   const a = h.last("sess-a").text;
   await h.switchTo(["sess-a", "sess-b"]);
   assert.match(h.last("sess-b").text, /^2 轮 · /);
   assert.equal(h.last("sess-a").text, a);
-  await h.generate("sess-b", "streaming", 112.6);
+  await h.generate("sess-b", "streaming", 112.6, { model: PLAIN });
   assert.equal(h.last("sess-a").text, a);
   assert.match(h.last("sess-b").text, /113 tok\/s/);
 });
@@ -603,9 +954,9 @@ test("a refresh that finishes after its session left the workbench does not brin
 
 test("a step counts once its request has completed", async (t) => {
   const fx = seededDb();
-  const h = await setup(t, { fx });
+  const h = await setup(t, { fx, context: { "sess-a": PLAIN } });
   fx.addRequest("sess-a", "t1", segment({ startedAt: 5000, status: "running", firstTokenAt: null, completedAt: null, durationMs: null, ttftMs: null }));
-  await h.generate("sess-a", "streaming", 42.1, { timeToFirstTokenMs: 900 });
+  await h.generate("sess-a", "streaming", 42.1, { timeToFirstTokenMs: 900, model: PLAIN });
   // 第三段还在进行中：胶囊只算已完成的两步；步数与「生成中」的状态在面板里看，卡片只有额度
   assert.equal(h.last("sess-a").text, "1 轮 2 步 · 42 tok/s");
   assert.doesNotMatch(h.last("sess-a").tooltip, /步|生成中/);
@@ -613,7 +964,7 @@ test("a step counts once its request has completed", async (t) => {
 });
 
 test("a locale change redraws every session", async (t) => {
-  const h = await setup(t, { fx: seededDb(), visible: ["sess-a", "sess-b"] });
+  const h = await setup(t, { fx: seededDb(), visible: ["sess-a", "sess-b"], context: { "sess-a": PLAIN } });
   await h.setLocale("en-US");
   assert.match(h.last("sess-a").text, /^1 turn · 50 tok\/s$/);
   assert.match(h.last("app").text, /^— turns · — tok\/s$/);
@@ -634,7 +985,7 @@ test("a missing usage database degrades to dashes instead of throwing", async (t
   const h = await setup(t);
   assert.equal(h.last("sess-a").text, "— 轮 · — tok/s");
   // 统计项全部显示 "—"；额度不依赖 usage 库，事件里带 provider 就照常查询。
-  await h.generate("sess-a", "streaming", 12.5);
+  await h.generate("sess-a", "streaming", 12.5, { model: PLAIN });
   assert.equal(h.last("sess-a").text, "— 轮 · 13 tok/s");
   assert.ok(h.warnings.length >= 1);
   assertLimits(h);
@@ -676,5 +1027,15 @@ test("context.get supplies the current provider when the database has no rows", 
   assert.doesNotMatch(h.last("sess-a").text, /¥/);
   h.contexts["sess-a"] = { providerId: "deepseek", modelId: "deepseek-chat" };
   await h.switchTo(["sess-a", "sess-b"]);
-  assert.match(h.last("sess-a").text, /^0 轮 · — tok\/s$/);
+  // provider 来自 context：DeepSeek 是余额类来源，胶囊写的就是它的余额（低于提醒线，带 🟠）
+  assert.equal(h.last("sess-a").text, "🟠¥0.61");
+});
+
+test("the quota tool says whether it is GLM peak time, by the injected clock", async (t) => {
+  // 北京时间周三 14:30 是高峰；18:30 不是
+  const clock = { at: Date.parse("2026-12-30T06:30:00Z") };
+  const h = await setup(t, { fx: seededDb(), activateOptions: { now: () => clock.at } });
+  assert.equal((await h.tools().quota.run({}, { view: { sessionId: "sess-a" } })).glmPeak, true);
+  clock.at = Date.parse("2026-12-30T10:30:00Z");
+  assert.equal((await h.tools().quota.run({}, { view: { sessionId: "sess-a" } })).glmPeak, false);
 });
