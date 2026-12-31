@@ -78,6 +78,20 @@ test("the updater runs ZCode's own command line with ZCode's executable as Node,
   assert.deepEqual(await createSelfUpdater({ pluginId: "p", spawn: failing.spawn, cli: CLI }).run(), { ok: false, error: "failed", detail: REASON, previousVersion: "1.2.0" });
 });
 
+test("the update command trusts the operating system's roots too, unless the host already decided otherwise", async () => {
+  // ZCode 的扩展宿主里 NODE_USE_SYSTEM_CA 不生效（2026-12-31 实测）：本机代理重签 GitHub 证书时，更新命令会以
+  // UNABLE_TO_VERIFY_LEAF_SIGNATURE 失败。给子进程兜底成 1；宿主的环境里已经有值（哪怕是 0）就尊重它。
+  const run = async (env) => {
+    const { spawn, children } = fakeSpawn((child) => { child.stdout.emit(JSON.stringify(FRESH)); close(child, 0); });
+    await createSelfUpdater({ pluginId: "p", spawn, execPath: "D:/ZCode/ZCode.exe", cli: CLI, env }).run();
+    return children[0].options.env;
+  };
+  assert.deepEqual([await run({ PATH: "x" }), await run({ PATH: "x", NODE_USE_SYSTEM_CA: "0" })], [
+    { PATH: "x", ELECTRON_RUN_AS_NODE: "1", NODE_USE_SYSTEM_CA: "1" },
+    { PATH: "x", NODE_USE_SYSTEM_CA: "0", ELECTRON_RUN_AS_NODE: "1" },
+  ]);
+});
+
 test("concurrent clicks share one run; the next click after it finished runs again", async () => {
   let finish = null;
   const { spawn, children } = fakeSpawn((child) => { finish = () => { child.stdout.emit(JSON.stringify(FRESH)); close(child, 0); }; });

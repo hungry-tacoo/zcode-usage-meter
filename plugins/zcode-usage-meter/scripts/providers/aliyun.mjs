@@ -124,13 +124,14 @@ const spent = (currency, value) => (value == null ? "—" : money(currency, valu
 const spendText = (spend, currency) => (spend ? ` · 今日 ${spent(currency, spend.today)} · 本月 ${spent(currency, spend.month)}` : "");
 const spendTextEn = (spend, currency) => (spend ? ` · today ${spent(currency, spend.today)} · this month ${spent(currency, spend.month)}` : "");
 
-// 生效中的代金券：状态 Available、有余额、还没过期。返回 { total, count, expiresAt, coupons }；一张都没有时为 null。
+// 生效中的代金券：状态 Available、还有余额、还没过期。返回 { total, count, expiresAt, coupons }；一张都没有时为 null。
+// 余额是 0 的券不算：不然一张用光的券会把大字写成「代金券 ¥0.00」，明明账户里还有现金余额。
 function liveCoupons(json, fetchedAt) {
   const list = (Array.isArray(json?.Data?.CashCoupon) ? json.Data.CashCoupon : [])
     .map((coupon) => {
       const balance = number(coupon?.Balance);
       const expiresAt = time(coupon?.ExpiryTime);
-      return coupon?.Status === "Available" && balance != null && (expiresAt == null || expiresAt > fetchedAt)
+      return coupon?.Status === "Available" && balance != null && balance > 0 && (expiresAt == null || expiresAt > fetchedAt)
         ? { id: coupon.CashCouponId ?? null, nominal: number(coupon.NominalValue), balance, expiresAt, products: typeof coupon.ApplicableProducts === "string" ? coupon.ApplicableProducts : null, note: typeof coupon.Description === "string" ? coupon.Description : null }
         : null;
     })

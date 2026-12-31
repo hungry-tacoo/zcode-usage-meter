@@ -67,7 +67,6 @@ async function renderDashboard({ tools, locale = "zh-CN", host = true, seed = ne
     // 静态 HTML（标题等）不在假 DOM 里：按 data-i18n 找不到节点，文案保持标签上写死的中文
     querySelectorAll: () => [],
   };
-  let scheduled;
   const api = host && {
     locale, ready: async () => {},
     callTool: async (name, input) => {
@@ -81,18 +80,24 @@ async function renderDashboard({ tools, locale = "zh-CN", host = true, seed = ne
       }
     },
   };
+  // 页面里的定时器：面板每 2 秒读一次数据（tick），更新进行中每秒改一次「已用 N 秒」。retick 只跑前者，second 只跑后者
+  const intervals = new Map();
+  let nextTimer = 1;
   runInNewContext(app, {
     document,
     window: { zcode: api },
-    setInterval: (tick) => { scheduled = tick; return 0; },
+    setInterval: (fn, ms) => { const id = nextTimer++; intervals.set(id, { fn, ms }); return id; },
+    clearInterval: (id) => intervals.delete(id),
     localStorage: { getItem: () => null, setItem() {} },
   });
-  const retick = () => scheduled();
+  const runEvery = async (period) => { for (const { fn, ms } of intervals.values()) if (ms === period) await fn(); };
+  const retick = () => runEvery(2000);
+  const second = () => runEvery(1000);
   await retick();
   // 页面启动时会自己跑一次 tick，这里等它也跑完，工具调用清单才完整
   await flush();
   return {
-    text: (id) => byId.get(id)?.textContent ?? "", el: (id) => byId.get(id), calls, document, retick,
+    text: (id) => byId.get(id)?.textContent ?? "", el: (id) => byId.get(id), calls, document, retick, second, timers: () => [...intervals.values()].map(({ ms }) => ms).sort(),
     find: (id, predicate) => byId.get(id).findAll(predicate),
     named: (name) => calls.filter((call) => call.name === name),
   };
@@ -332,6 +337,89 @@ test("accounts of the same upstream share one card: the current account first an
   assert.deepEqual(cards(plain).map(cardName), ["Trae CN · 无问西东", "Trae CN · 无问西东"]);
 });
 
+test("a merged card says when each account last served a request; a gateway reason with a Chinese copy is shown in Chinese; the reset note sits under the credits", async () => {
+  const account = (user, remaining, extra = {}) => ({ ok: true, source: `magpie@${user}`, label: `WorkBuddy · ${user}`, kind: "quota", fetchedAt: now, display: { zh: `${remaining} 积分`, en: `${remaining} credits` },
+    upstream: { id: "workbuddy", label: "WorkBuddy" }, account: user, windows: [{ ...window("总积分", "Total credits", remaining / 3300, null, 3300), remaining, unit: "credits", stock: true }], ...extra });
+  const fresh = account("A", 115, { lastServedAt: now - 10 * 60_000 });
+  const old = account("B", 200, { lastServedAt: now - 3 * day });
+  const none = account("C", 300);
+  const zcode = { ok: false, source: "magpie@z1", label: "ZCode · Z", error: "source-error", message: "this account has no GLM Coding Plan", messageZh: "这个账号没有 GLM Coding Plan", fetchedAt: now };
+  const page = await renderDashboard({ tools: { snapshot, quota: quotaWith({ results: [fresh, old, none, zcode] }) } });
+  const list = cards(page);
+  // 同一个上游的多个账号：每个账号名后面写网关最近一次经它回答请求是多久之前；没给时间的什么都不写
+  const served = (card) => card.findAll((cell) => cell.classList.contains("account")).map((cell) => { const node = cell.findAll((item) => item.className === "served")[0]; return node ? node.textContent : ""; });
+  assert.deepEqual(served(list[0]), ["10 分钟前用过", "3 天前用过", ""]);
+  // 读不出的账号：配了中文的原因，中文界面写中文
+  assert.match(list[1].textContent, /查询失败：这个账号没有 GLM Coding Plan/);
+  const english = await renderDashboard({ tools: { snapshot: { ...snapshot, locale: "en" }, quota: quotaWith({ results: [fresh, old, zcode] }) }, locale: "en-US" });
+  assert.deepEqual(served(cards(english)[0]), ["used 10 min ago", "used 3 d ago"]);
+  assert.match(cards(english)[1].textContent, /this account has no GLM Coding Plan/);
+  // 按周期重置的积分卡片：到点清零多少、保留多少写成一行放在数量下面
+  const trae = { ok: true, source: "magpie@trae", label: "Trae CN · T", kind: "quota", fetchedAt: now, display: { zh: "600 积分", en: "600 credits" },
+    windows: [{ ...window("积分", "Credits", 1, day + 2 * hour, 600), remaining: 600, unit: "credits", credits: true, stock: false }],
+    pools: [{ label: { zh: "重置时", en: "At the reset" }, expiringSoon: false, parts: { zh: ["清零 500 积分", "保留 100 积分"], en: ["500 credits expire", "100 credits carry over"] } }] };
+  const traePage = await renderDashboard({ tools: { snapshot, quota: quotaWith({ results: [trae] }) } });
+  assert.deepEqual(cards(traePage)[0].findAll((node) => node.className === "pool").map((row) => row.textContent), ["重置时 清零 500 积分，保留 100 积分"]);
+});
+
+test("credit accounts are drawn the way magpie does: blocks with a label, remaining / total · left, a bar and notes; pools side by side, total across; a group summary on multi-account cards", async () => {
+  const pool = (zh, en, remaining, total, extra = {}) => ({ label: { zh, en }, remaining, total, used: total - remaining, usedPercent: (1 - remaining / total) * 100, leftPercent: (remaining / total) * 100, resetAt: null, expiresAt: null, expiring: null, expiringSoon: false, today: null, since: null, carries: null, pace: null, parts: { zh: [], en: [] }, ...extra });
+  const account = (user, extraRemaining, extraTotal) => ({ ok: true, source: `magpie@${user}`, label: `WorkBuddy · ${user}`, kind: "quota", fetchedAt: now, display: { zh: `${extraRemaining} 积分`, en: `${extraRemaining} credits` }, plan: "Free plan", todayUsed: { credits: 0, unit: "credits" },
+    upstream: { id: "workbuddy", label: "WorkBuddy" }, account: user,
+    windows: [{ ...window("总积分", "Total credits", extraRemaining / (extraTotal + 500), null, extraTotal + 500), remaining: extraRemaining, unit: "credits", stock: true }],
+    pools: [pool("积分", "Credits", 0, 500, { resetAt: now + 15 * hour }), pool("额外积分", "Extra credits", extraRemaining, extraTotal, { expiresAt: now + 24 * day, expiring: 26.79 })],
+    summary: pool("总积分", "Total credits", extraRemaining, extraTotal + 500, { today: 0 }) });
+  const blocks = (node) => node.findAll((item) => /^cb( |$)/.test(item.className));
+  const part = (block, className) => block.findAll((node) => node.className === className)[0];
+  const fill = (block) => block.findAll((node) => node.className === "cb-bar")[0].findAll((node) => node.tagName === "I")[0].style.width;
+  const page = await renderDashboard({ tools: { snapshot, quota: quotaWith({ results: [account("A", 426.79, 2700), account("B", 571, 2900)] }) } });
+  const card = cards(page)[0];
+  // 顶部一块「全部 2 个账号」的汇总：每个池子一行合计（标签在左、数字在右、进度条）。总积分那行的颜色按合计的剩余比例
+  const group = card.findAll((node) => node.className === "cb-group")[0];
+  assert.equal(card.findAll((node) => node.className === "cb-group-head")[0].textContent, "全部 2 个账号");
+  assert.deepEqual(blocks(group).map((node) => [node.className, node.textContent, Math.round(parseFloat(fill(node)) * 10) / 10]), [
+    ["cb row bad", "积分0 / 1,000 积分 · 剩余 0%", 0], ["cb row low", "额外积分997.79 / 5,600 积分 · 剩余 17.8%", 17.8], ["cb row low", "总积分997.79 / 6,600 积分 · 剩余 15.1%", 15.1],
+  ]);
+  // 账号名旁写套餐名（Free plan）；没有大字、没有圆环
+  const cells = card.findAll((node) => node.classList.contains("account"));
+  assert.deepEqual(cells.map((cell) => [cell.findAll((node) => node.classList.contains("who"))[0].textContent, cell.findAll((node) => node.classList.contains("money")).length, gauges(cell).length]), [["AFree plan", 0, 0], ["BFree plan", 0, 0]]);
+  // 每个账号三块：积分（剩 0% → 红）、额外积分（15.8% → 橙）、总积分（存量，百分比没有意义 → 不变色）。每块：标签、加粗的剩余 / 总量 · 剩余 X%、进度条、次要行
+  const a = blocks(cells[0]);
+  assert.deepEqual(a.map((node) => node.className), ["cb bad", "cb low", "cb total"]);
+  assert.deepEqual(a.map((node) => [part(node, "cb-label").textContent, part(node, "cb-num").textContent, part(node, "cb-num").findAll((item) => item.tagName === "B")[0].textContent]), [
+    ["积分", "0 / 500 积分 · 剩余 0%", "0"], ["额外积分", "426.79 / 2,700 积分 · 剩余 15.8%", "426.79"], ["总积分", "426.79 / 3,200 积分 · 剩余 13.3%", "426.79"],
+  ]);
+  assert.deepEqual(a.map((node) => Math.round(parseFloat(fill(node)) * 10) / 10), [0, 15.8, 13.3]);
+  // 次要行：重置于几点 · 多久后；多少积分 过期于几点 · 多久后；今天用过的才写（0 不写）
+  assert.deepEqual(a.map((node) => node.findAll((item) => item.className === "cb-sub").map((item) => item.textContent)).map((list) => list.length), [1, 1, 0]);
+  assert.match(a[0].findAll((item) => item.className === "cb-sub")[0].textContent, /^重置于 .+ · (\d+ 小时后|\d+ 分钟后)$/);
+  assert.match(a[1].findAll((item) => item.className === "cb-sub")[0].textContent, /^26\.79 积分 过期于 .+ · 24 天后$/);
+  const b = blocks(cells[1]);
+  assert.deepEqual(b.map((node) => [node.className, part(node, "cb-num").textContent]), [["cb bad", "0 / 500 积分 · 剩余 0%"], ["cb low", "571 / 2,900 积分 · 剩余 19.7%"], ["cb total", "571 / 3,400 积分 · 剩余 16.8%"]]);
+  // 按周期重置的积分（Trae）：一块横跨整行；快到期的「500 积分 过期于 …」用警示色；「100 积分 保留」；配速按剩余的说法写符号；今天用过的写今天
+  const trae = { ok: true, source: "magpie@trae", label: "Trae CN · 无问西东", kind: "quota", fetchedAt: now, display: { zh: "600 积分", en: "600 credits" }, plan: "Credits", todayUsed: { credits: 4.06, unit: "credits" },
+    windows: [{ ...window("积分", "Credits", 1, 15 * hour, 600), remaining: 600, unit: "credits", credits: true, stock: false }], pools: [],
+    summary: pool("积分", "Credits", 600, 600, { resetAt: now + 15 * hour, expiresAt: now + 15 * hour, expiring: 500, expiringSoon: true, carries: 100, pace: 0.25, today: 4.06 }) };
+  const traePage = await renderDashboard({ tools: { snapshot, quota: quotaWith({ results: [trae] }) } });
+  const single = cards(traePage)[0];
+  assert.equal(single.findAll((node) => node.className === "planname")[0].textContent, "Credits");
+  const t1 = blocks(single);
+  assert.deepEqual(t1.map((node) => node.className), ["cb total"]);
+  const notes = t1[0].findAll((node) => /^cb-sub( |$)/.test(node.className));
+  // 次要行：重置于…（普通）、500 积分 过期于…（3 天内 → 警示色 tight）、100 积分 保留、配速（用得比日历快 → behind）、今天
+  assert.deepEqual(notes.map((node) => node.className), ["cb-sub", "cb-sub tight", "cb-sub", "cb-sub behind", "cb-sub"]);
+  assert.match(notes[0].textContent, /^重置于 .+ · (\d+ 小时后|\d+ 分钟后)$/);
+  assert.match(notes[1].textContent, /^500 积分 过期于 .+ · (15 小时后|\d+ 分钟后)$/);
+  assert.deepEqual(notes.slice(2).map((node) => node.textContent), ["100 积分 保留", "配速 −25%", "今天 4.06"]);
+  assert.equal(fill(t1[0]), "100%");
+  // 英文
+  const english = await renderDashboard({ tools: { snapshot: { ...snapshot, locale: "en" }, quota: quotaWith({ results: [account("A", 426.79, 2700), account("B", 571, 2900)] }) }, locale: "en-US" });;
+  const englishCard = cards(english)[0];
+  assert.equal(englishCard.findAll((node) => node.className === "cb-group-head")[0].textContent, "all 2 accounts");
+  assert.deepEqual(blocks(englishCard.findAll((node) => node.classList.contains("account"))[0]).map((node) => part(node, "cb-num").textContent), ["0 / 500 credits · left 0%", "426.79 / 2,700 credits · left 15.8%", "426.79 / 3,200 credits · left 13.3%"]);
+  assert.match(blocks(englishCard.findAll((node) => node.classList.contains("account"))[0])[0].findAll((node) => node.className === "cb-sub")[0].textContent, /^resets at .+ · in (15 h|\d+ min)$/);
+});
+
 test("the dashboard shows a switch hint above the cards only when the extension suggests a seat", async () => {
   // 没有建议：提示条不显示
   const none = await renderDashboard({ tools: { snapshot, quota } });
@@ -393,16 +481,95 @@ test("clicking the update button calls the extension's update tool once, then sh
   // 更新过之后：按钮位置改成「已更新到」，悬停说明要重启；再点不再调用
   assert.equal(page.text("updateTag"), "已更新到 1.2.0");
   assert.equal(page.el("updateTag").title, "重启 ZCode（完全退出再打开）后生效；重启之前运行的还是旧版本。 当前版本 1.1.0");
+  assert.equal(page.el("updateTag").disabled, true);
+  // 重启的说明不用悬停：标题下面单独一行写出来（2026-12-31 实测：只放在悬停提示里，更新完的人不知道要重启）
+  assert.equal(page.el("updateNote").hidden, false);
+  assert.equal(page.el("updateNote").className, "restart");
+  assert.equal(page.el("updateNote").getAttribute("role"), "status");
+  assert.equal(page.text("updateNote"), "已更新到 1.2.0，请完全退出并重启 ZCode 后生效；重启之前运行的还是 1.1.0。");
+  // 之后每 2 秒读一次数据，这一行都在；计时器已经停了
+  await page.retick();
+  await flush();
+  assert.equal(page.text("updateNote"), "已更新到 1.2.0，请完全退出并重启 ZCode 后生效；重启之前运行的还是 1.1.0。");
+  assert.deepEqual(page.timers(), [2000]);
   await page.el("updateTag").click();
   await flush();
   assert.equal(calls.length, 1);
   const english = await renderDashboard({ tools: { snapshot: { ...snapshot, locale: "en" }, quota: () => quotaWith({ updatedTo: { version: "1.2.0" }, currentVersion: "1.1.0" }), update: async () => ({ ok: true }) }, locale: "en-US" });
   assert.equal(english.text("updateTag"), "Updated to 1.2.0");
+  assert.equal(english.text("updateNote"), "Updated to 1.2.0. Fully quit and restart ZCode to apply — until then this keeps running: 1.1.0.");
+  // 扩展端没给当前版本号：只说要重启
+  const bare = await renderDashboard({ tools: { snapshot, quota: quotaWith({ updatedTo: { version: "1.2.0" } }) } });
+  assert.equal(bare.text("updateNote"), "已更新到 1.2.0，请完全退出并重启 ZCode 后生效。");
+  assert.equal((await renderDashboard({ tools: { snapshot: { ...snapshot, locale: "en" }, quota: quotaWith({ updatedTo: { version: "1.2.0" } }) }, locale: "en-US" })).text("updateNote"), "Updated to 1.2.0. Fully quit and restart ZCode to apply.");
   // 没有新版本时点它不调用
   const none = await renderDashboard({ tools: { snapshot, quota, update: async () => { calls.push(1); } } });
   await none.el("updateTag").click();
   await flush();
   assert.equal(calls.length, 1);
+});
+
+test("while the update runs, the dashboard shows a progress line with elapsed seconds instead of a static label", async () => {
+  // 2026-12-31 实测：更新命令跑了 21 秒，面板上只有一个不动的「正在更新…」；ZCode 的更新命令在 --json 模式下不输出进度，
+  // 所以能做的是：一根来回滑动的细条 + 已用秒数 + 大致要多久。起点由扩展端给（updateStartedAt），中途打开面板也从真实起点算。
+  let release;
+  let state = { updateTo: { version: "1.2.0" }, currentVersion: "1.1.0" };
+  const page = await renderDashboard({ tools: { snapshot, quota: () => quotaWith(state), update: () => new Promise((resolve) => { release = resolve; }) } });
+  assert.equal(page.el("updateNote").hidden, true);
+  assert.deepEqual(page.timers(), [2000]);
+  const click = page.el("updateTag").click();
+  await flush();
+  // 点下去立刻变成「正在更新…」，不可再点；扩展端还没返回起点的这几拍，从本页点下去那一刻算
+  assert.equal(page.text("updateTag"), "正在更新…");
+  assert.equal(page.el("updateTag").disabled, true);
+  assert.equal(page.el("updateNote").hidden, false);
+  assert.equal(page.el("updateNote").className, "progress");
+  assert.equal(page.el("updateNote").getAttribute("role"), "status");
+  assert.equal(page.find("updateNote", (node) => node.className === "update-bar").length, 1);
+  assert.match(page.text("updateNote"), /^正在下载并安装 1\.2\.0 · 已用 [01] 秒（通常 10–30 秒），请不要关闭 ZCode。$/);
+  // 扩展端的数据到了：按它给的起点写秒数；每 2 秒读数据时细条还是同一个元素，滑动动画才不会从头来
+  const bar = page.find("updateNote", (node) => node.className === "update-bar")[0];
+  state = { ...state, updateBusy: true, updateStartedAt: Date.now() - 12_000 };
+  await page.retick();
+  await flush();
+  assert.equal(page.find("updateNote", (node) => node === bar).length, 1);
+  assert.match(page.text("updateNote"), /^正在下载并安装 1\.2\.0 · 已用 1[23] 秒/);
+  // 多了一个 1 秒的计时器，只改秒数
+  assert.deepEqual(page.timers(), [1000, 2000]);
+  await page.second();
+  assert.equal(page.find("updateNote", (node) => node === bar).length, 1);
+  assert.equal(page.named("update").length, 1);
+  // 跑完：细条和计时器收掉，换成重启说明
+  state = { updatedTo: { version: "1.2.0" }, updateTo: null, currentVersion: "1.1.0" };
+  release({ ok: true, version: "1.2.0", previousVersion: "1.1.0", changed: true, restartNeeded: true });
+  await click;
+  await flush();
+  assert.equal(page.text("updateNote"), "已更新到 1.2.0，请完全退出并重启 ZCode 后生效；重启之前运行的还是 1.1.0。");
+  assert.equal(page.find("updateNote", (node) => node.className === "update-bar").length, 0);
+  assert.deepEqual(page.timers(), [2000]);
+  // 更新中途才打开面板：一打开就按扩展端给的起点显示，计时器也在
+  const midway = await renderDashboard({ tools: { snapshot, quota: quotaWith({ updateTo: { version: "1.2.0" }, updateBusy: true, updateStartedAt: Date.now() - 12_000 }) } });
+  assert.equal(midway.text("updateTag"), "正在更新…");
+  assert.match(midway.text("updateNote"), /^正在下载并安装 1\.2\.0 · 已用 1[23] 秒（通常 10–30 秒），请不要关闭 ZCode。$/);
+  assert.deepEqual(midway.timers(), [1000, 2000]);
+  // 数据里不再是在跑（比如 ZCode 重启过）：进度行和计时器都收掉
+  let stoppedState = { updateTo: { version: "1.2.0" }, updateBusy: true, updateStartedAt: Date.now() - 12_000 };
+  const stopped = await renderDashboard({ tools: { snapshot, quota: () => quotaWith(stoppedState) } });
+  assert.match(stopped.text("updateNote"), /^正在下载并安装 1\.2\.0 · 已用 1[23] 秒/);
+  stoppedState = { updateTo: { version: "1.2.0" } };
+  await stopped.retick();
+  await flush();
+  assert.equal(stopped.text("updateTag"), "更新到 1.2.0");
+  assert.equal(stopped.el("updateTag").disabled, false);
+  assert.equal(stopped.el("updateNote").hidden, true);
+  assert.deepEqual(stopped.timers(), [2000]);
+  // 版本号里的 HTML 不被执行（它来自远端的清单）
+  const hostile = await renderDashboard({ tools: { snapshot, quota: quotaWith({ updateTo: { version: "<img src=x onerror=alert(1)>" }, updateBusy: true, updateStartedAt: Date.now() - 12_000 }) } });
+  assert.equal(hostile.find("updateNote", (node) => node.tagName === "IMG").length, 0);
+  assert.match(hostile.text("updateNote"), /^正在下载并安装 <img src=x onerror=alert\(1\)> · 已用 1[23] 秒（通常 10–30 秒），请不要关闭 ZCode。$/);
+  const english = await renderDashboard({ tools: { snapshot: { ...snapshot, locale: "en" }, quota: quotaWith({ updateTo: { version: "1.2.0" }, updateBusy: true, updateStartedAt: Date.now() - 5_000 }) }, locale: "en-US" });
+  assert.equal(english.text("updateTag"), "Updating…");
+  assert.match(english.text("updateNote"), /^Downloading and installing 1\.2\.0 · [56] s elapsed \(usually 10–30 s\), keep ZCode open\.$/);
 });
 
 test("a failed update turns the button into a retry, states ZCode's reason on its own line and survives the next reading", async () => {
@@ -557,7 +724,7 @@ test("credits that never reset are drawn as a big number with the pools under it
   // 悬停大字看总数；池子行照旧
   assert.equal(cells[0].findAll((node) => node.tagName === "B" && node.className === "")[0].title, "共 326.79 / 3,300 积分");
   assert.deepEqual(cells[0].findAll((node) => node.className === "pool").map((row) => row.textContent), ["基础积分 0 / 500，1d 9h 后重置", "加量积分 326.79 / 2,800，不重置"]);
-  // 按周期重置的额度（Trae）不受影响：照旧是圆环加百分比
+  // 没标成积分账号的窗口（网关算不出数量、或旧版扩展没给 credits）：照旧是圆环加百分比
   assert.deepEqual([gauges(list[1]).length, list[1].findAll((node) => node.classList.contains("stock")).length], [1, 0]);
   // 英文
   const english = await renderDashboard({ tools: { snapshot: { ...snapshot, locale: "en" }, quota: quotaWith({ results: [stock("188****7850", 326.79, 4.06)] }) }, locale: "en-US" });
@@ -568,6 +735,23 @@ test("credits that never reset are drawn as a big number with the pools under it
   // 数字太长（上万、带小数）时缩小字号，账号格子只有一百多像素宽
   const sized = async (value) => cards(await renderDashboard({ tools: { snapshot, quota: quotaWith({ results: [stock("A", value, null)] }) } }))[0].findAll((node) => node.tagName === "B")[0].className;
   assert.deepEqual([await sized(471), await sized(123456.789), await sized(12345678.9)], ["", "long", "xlong"]);
+});
+
+test("a credit account that resets on a cycle (Trae's monthly credits) is a number too, coloured by how much is left, with the reset time in its caption", async () => {
+  // Trae：单一池子、每月重置（credits: true、stock: false）。与 WorkBuddy 一样以数量为主；百分比仍有意义，颜色与圆环同一套阈值
+  const trae = (id, remaining, total, resetIn) => ({ ok: true, source: `magpie@${id}`, label: `Trae CN · ${id}`, kind: "quota", fetchedAt: now, display: { zh: `${remaining} 积分`, en: `${remaining} credits` }, todayUsed: { credits: 0, unit: "credits" },
+    windows: [{ ...window("积分", "Credits", remaining / total, resetIn, total), remaining, unit: "credits", credits: true, stock: false }] });
+  const page = await renderDashboard({ tools: { snapshot, quota: quotaWith({ results: [trae("full", 600, 600, day + 2 * hour), trae("low", 96, 600, day + 2 * hour), trae("empty", 12, 600, day + 2 * hour), trae("nodate", 3, 600, null)] }) } });
+  const list = cards(page);
+  const money = (card) => card.findAll((node) => node.classList.contains("stock"))[0];
+  assert.deepEqual(list.map((card) => gauges(card).length), [0, 0, 0, 0]);
+  // 说明里写单位、多久后重置、今日已用；没有重置时间就不写那一项
+  assert.deepEqual(list.map((card) => money(card).textContent), ["600积分 · 重置 1d 2h · 今日已用 0", "96积分 · 重置 1d 2h · 今日已用 0", "12积分 · 重置 1d 2h · 今日已用 0", "3积分 · 今日已用 0"]);
+  // 平时绿色（periodic）；剩到 20% 以下 low、5% 以下 empty
+  assert.deepEqual(list.map((card) => money(card).className), ["money stock periodic", "money stock periodic low", "money stock periodic empty", "money stock periodic empty"]);
+  assert.deepEqual(list.map((card) => card.findAll((node) => node.tagName === "B")[0].title), ["共 600 / 600 积分", "共 96 / 600 积分", "共 12 / 600 积分", "共 3 / 600 积分"]);
+  const english = await renderDashboard({ tools: { snapshot: { ...snapshot, locale: "en" }, quota: quotaWith({ results: [trae("full", 600, 600, day + 2 * hour)] }) }, locale: "en-US" });
+  assert.equal(money(cards(english)[0]).textContent, "600credits · resets in 1d 2h · Used today 0");
 });
 
 test("cards of accounts the gateway reads for the plugin say how old the reading is once it is over ten minutes", async () => {
@@ -690,18 +874,23 @@ test("balance cards turn orange under the low-balance line and red at zero; GLM 
   // 级别来自扩展端（按用户的提醒线算的）：low 变橙、empty 变红，其余照旧；级别不对（旧版扩展给的别的值）按没有处理
   assert.deepEqual(cards(page).map((card) => money(card)?.className), ["money low", "money empty", "money", undefined]);
   assert.deepEqual(cards(page).slice(0, 3).map((card) => money(card).findAll((node) => node.tagName === "B")[0].title ?? ""),
-    ["余额已低于插件设置里的「余额提醒线」", "余额已是 0", ""]);
-  // GLM 席位的卡片标题旁标出高峰时段；其它来源不标
+    ["余额已降到插件设置里的「余额提醒线」及以下", "余额已是 0", ""]);
+  // GLM 席位的卡片标题旁标出高峰时段，时段的具体时间写在标题下一行（不悬停也看得到）；其它来源不标
   const glm = cards(page)[3];
   assert.equal(cardName(glm), "BigModel Coding Plan 2");
   assert.deepEqual(glm.findAll((node) => node.classList.contains("tag")).map((node) => [node.className, node.textContent, node.title]),
     [["tag peak", "全价", "GLM Coding Plan 的高峰时段是工作日 14:00–18:00（北京时间）：此时按全价扣积分，其余时段按 5 折。个人版与团队版相同。"]]);
+  const hours = (card) => card.findAll((node) => node.className.indexOf("peakline") === 0).map((node) => [node.className, node.textContent]);
+  assert.deepEqual(hours(glm), [["peakline peak", "高峰时段（工作日 14:00–18:00，北京时间）：现在按全价扣积分，18:00 后回到 5 折。"]]);
+  assert.deepEqual(cards(page).slice(0, 3).map((card) => hours(card).length), [0, 0, 0]);
   const glmCard = (page) => cards(page).find((card) => cardName(card) === "BigModel Coding Plan 2");
   const off = await renderDashboard({ tools: { snapshot, quota: quotaWith({ glmPeak: false }) } });
   assert.deepEqual(glmCard(off).findAll((node) => node.classList.contains("tag")).map((node) => [node.className, node.textContent]), [["tag offpeak", "5 折"]]);
+  assert.deepEqual(hours(glmCard(off)), [["peakline offpeak", "现在是非高峰时段，积分按 5 折扣；高峰时段（工作日 14:00–18:00，北京时间）按全价。"]]);
   const english = await renderDashboard({ tools: { snapshot: { ...snapshot, locale: "en" }, quota: quotaWith({ glmPeak: true }) }, locale: "en-US" });
   assert.deepEqual(glmCard(english).findAll((node) => node.classList.contains("tag")).map((node) => node.textContent), ["Full price"]);
-  // 扩展端没说是不是高峰（旧版扩展）：不标
+  assert.deepEqual(hours(glmCard(english)), [["peakline peak", "Peak hours (Mon–Fri 14:00–18:00, UTC+8): full price now, 50% off again after 18:00."]]);
+  // 扩展端没说是不是高峰（旧版扩展）：不标，也没有那一行
   const plain = await renderDashboard({ tools: { snapshot, quota } });
   assert.equal(cards(plain).some((card) => card.findAll((node) => /peak/.test(node.className)).length > 0), false);
 });

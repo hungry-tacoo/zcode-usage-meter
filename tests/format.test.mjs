@@ -315,6 +315,28 @@ test("credits that never reset are shown as a number of credits, with no coloure
   assert.equal(quotaStatusText({ windows: [bare], now: total }, zh), "🟢总积分 50%");
 });
 
+test("credit accounts that reset on a cycle (Trae's monthly credits) show the number of credits, with a dot that follows the percentage", () => {
+  const now = 1_000_000_000_000;
+  const trae = (remaining, limit) => ({ ...window("积分", remaining / limit, limit), label: { zh: "积分", en: "Credits" }, short: { zh: "积分", en: "Credits" }, remaining, total: limit, resetAt: now + 86_400_000, unit: "credits", credits: true, stock: false });
+  // 和 WorkBuddy 一样以数量为主；但单一池子按周期重置，百分比仍有意义——彩点与 GLM 窗口同一套阈值
+  assert.equal(quotaStatusText({ windows: [trae(600, 600)], now }, zh), "🟢600 积分");
+  assert.equal(quotaStatusText({ windows: [trae(600, 600)], now }, en), "🟢600 credits");
+  assert.equal(quotaStatusText({ windows: [trae(96, 600)], now }, zh), "🟠96 积分");
+  assert.equal(quotaStatusText({ windows: [trae(12, 600)], now }, zh), "🔴12 积分");
+  for (const text of ["🟢600 积分", "🟠96 积分", "🔴12 积分", "🟢600 credits"]) assert.ok(chipWidth(text) <= CHIP_PX && text.length <= STATUS_MAX, text);
+  // 存量照旧不带彩点
+  const stock = { ...trae(326.79, 3100), stock: true, resetAt: null };
+  assert.equal(quotaStatusText({ windows: [stock], now }, zh), "326.79 积分");
+  // 算不出数量的积分窗口不是积分账号：照旧写百分比
+  const noAmount = { ...trae(300, 600), credits: false, remaining: null, total: null };
+  assert.equal(quotaStatusText({ windows: [noAmount], now }, zh), "🟢积分 50%");
+  // 与别的窗口混在一起时不按积分账号写（这个辅助窗口没有短名，所以只带彩点和百分比）
+  assert.equal(quotaStatusText({ windows: [trae(600, 600), window("本周", 0.5, 1000)], now }, zh), "🟢积分 100% 🟢50%");
+  // 混着存量窗口时也不按积分账号写：存量的百分比没有意义，不能让它决定彩点
+  const mixed = quotaStatusText({ windows: [trae(600, 600), { ...trae(326.79, 3100), stock: true, resetAt: null }], now }, zh);
+  assert.match(mixed, /%/);
+});
+
 test("the chip carries the time until reset once the tightest window is at or below 20%", () => {
   const now = 1_000_000_000_000, MIN = 60_000, HOUR = 3_600_000;
   const timed = (name, en, short, shortEn, left, total, resetAt) => ({ ...window(name, left, total), label: { ...window(name, left, total).label, en }, short: { zh: short, en: shortEn }, resetAt });

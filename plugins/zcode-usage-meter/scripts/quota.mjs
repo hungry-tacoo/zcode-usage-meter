@@ -147,12 +147,16 @@ export function createQuotaService({ fetch: fetchImpl = globalThis.fetch, now = 
     return result;
   }
 
-  // 多账号来源：先让种子那一次请求跑完（账号视图是它带回的），再逐个账号出结果。
+  // 多账号来源：每条规则一个种子（第二个网关是另一个种子），各自把账号视图带回来；先让种子的请求跑完，再逐个账号出结果。
+  // 种子之间并行：断网时串行会按种子个数叠加超时（每个请求 10 秒）。
   async function refreshMulti(provider, account) {
-    const seed = instances.find((item) => item.provider === provider && !item.viewOf) ?? sourceOnly(provider.id);
-    const first = await refreshInstance(seed, account);
-    const views = instances.filter((item) => item.viewOf === seed.id);
-    return [...(first ? [first] : []), ...(await Promise.all(views.map((item) => refreshInstance(item, account))))];
+    const seeds = instances.filter((item) => item.provider === provider && item.seed);
+    const groups = await Promise.all((seeds.length ? seeds : [sourceOnly(provider.id)]).map(async (seed) => {
+      const first = await refreshInstance(seed, account);
+      const views = instances.filter((item) => item.viewOf === seed.id);
+      return [...(first ? [first] : []), ...(await Promise.all(views.map((item) => refreshInstance(item, account))))];
+    }));
+    return groups.flat();
   }
 
   // 多账号来源的「当前账号」：会话模型形如 workbuddy/glm-5.3，前缀就是网关里的上游 provider；同一个上游有多个账号时
@@ -163,7 +167,8 @@ export function createQuotaService({ fetch: fetchImpl = globalThis.fetch, now = 
     const matching = views.filter((item) => prefix && item.modelPrefix === prefix);
     const ranked = (matching.length ? matching : views).map((item) => latest.get(item.id)).filter(Boolean);
     if (!ranked.length) return latest.get(provider.id);
-    const servedAt = (result) => Date.parse(result.lastServedAt ?? "") || 0;
+    // 解析后的 lastServedAt 已经是毫秒时间戳（number）；旧缓存里可能是 ISO 字符串，两种都认
+    const servedAt = (result) => (typeof result.lastServedAt === "number" ? result.lastServedAt : Date.parse(result.lastServedAt ?? "") || 0);
     return ranked.reduce((best, result) => (servedAt(result) > servedAt(best) ? result : best));
   }
 
@@ -182,8 +187,12 @@ export function createQuotaService({ fetch: fetchImpl = globalThis.fetch, now = 
       latest.set(id, good);
       return good;
     }
-    // 多账号来源的种子自己不出结果，只认「上次拿到响应」的时间
-    if (provider.multi && lastJson.has(id) && now() - lastJson.get(id).fetchedAt < provider.ttlMs) return null;
+    // 多账号来源的种子自己不出结果，只认「上次拿到响应」的时间。缓存还没过期时把账号视图从这份响应里重建出来——
+    // 改设置 / 重读 Key 之后 configure() 会清空实例表（视图一起没了），不重建的话网关的卡片和胶囊会消失到缓存过期为止
+    if (provider.multi && lastJson.has(id) && now() - lastJson.get(id).fetchedAt < provider.ttlMs) {
+      syncViews(instance, lastJson.get(id).json);
+      return null;
+    }
     if (!instance.key && !provider.multi) {
       const failed = { ...failResult(provider, "no-key", now()), source: id, label: instance.label };
       latest.set(id, failed);
@@ -204,9 +213,10 @@ export function createQuotaService({ fetch: fetchImpl = globalThis.fetch, now = 
         // 失败回退上次成功值并标 stale；从未成功过才返回失败。
         (error) => {
           if (!provider.multi) return good ? { ...good, stale: true } : { ...failResult(provider, error.message, now()), source: id, label: instance.label };
-          // 网关连不上：以前拿到过账号，卡片留着用旧值（视图自己标 stale），种子不出结果；从没拿到过，就只剩种子自己的失败结果
+          // 网关连不上：以前拿到过账号，卡片留着用旧值（视图自己标 stale），种子不出结果；从没拿到过，就只剩种子自己的失败结果。
+          // 视图同样要从上次那份响应里重建（configure() 之后它们可能已被清掉）
           const failed = { ...failResult(provider, error.message, now()), source: id, label: instance.label };
-          if (lastJson.has(id)) { lastFailure.set(id, failed); return null; }
+          if (lastJson.has(id)) { lastFailure.set(id, failed); syncViews(instance, lastJson.get(id).json); return null; }
           instances = instances.filter((item) => item.viewOf !== id);
           return failed;
         },
@@ -260,7 +270,10 @@ export function createQuotaService({ fetch: fetchImpl = globalThis.fetch, now = 
       }));
       const add = (provider, key, extra) => {
         if (instances.some((item) => item.provider === provider && item.tag === (extra.tag ?? keyTag(key)))) return;
-        instances.push({ provider, id: extra.seed ? provider.id : extra.providerId ? `${provider.id}@${keyTag(key)}` : provider.id, tag: extra.tag ?? keyTag(key), key, ...extra });
+        // 多账号来源的种子：第一条规则用来源自己的 id；同一来源还有别的规则（第二个网关）时，后面的种子用「来源 id @ 规则指纹」区分，
+        // 不然两个种子的缓存会串
+        const later = extra.seed && instances.some((item) => item.seed && item.provider === provider);
+        instances.push({ provider, id: extra.seed ? (later ? `${provider.id}@${extra.tag}` : provider.id) : extra.providerId ? `${provider.id}@${keyTag(key)}` : provider.id, tag: extra.tag ?? keyTag(key), key, ...extra });
       };
       for (const rule of rules.values()) {
         const provider = classifyProvider(rule.providerId, rules, providers)?.provider;
@@ -288,7 +301,9 @@ export function createQuotaService({ fetch: fetchImpl = globalThis.fetch, now = 
     // 所以「是不是实例 id」不能只看实例表：来源自己的 id 一律按来源处理。
     refresh: (sourceIds, { providerId } = {}) => {
       const source = providerId ? classifyProvider(providerId, rules, providers)?.provider : null;
-      const ids = [...new Set(sourceIds)].filter((id) => byId.has(id) || instances.some((item) => item.id === id));
+      // 多账号来源第二个种子的 id（来源 id @ 规则指纹）也按来源刷新：一次把它的全部种子都查了
+      const ids = [...new Set(sourceIds.map((id) => instances.find((item) => item.id === id && item.seed)?.provider.id ?? id))]
+        .filter((id) => byId.has(id) || instances.some((item) => item.id === id));
       const work = ids.map((id) => {
         const account = source?.id === id.split("@")[0] ? { providerId } : {};
         if (byId.get(id)?.multi) return refreshMulti(byId.get(id), account);

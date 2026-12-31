@@ -63,9 +63,10 @@ test("DeepSeek matches by template, provider id or official host", () => {
 test("GLM plan parses the flat window shape and leads with the tightest window", () => {
   const result = glmPlan.parse(glmFlat, at);
   assert.equal(result.kind, "quota");
+  // GLM 的窗口虽然也带积分数量和单位，但不是「积分账号」（credits 由 magpie 来源标，见 result.mjs）：两个上限窗口各画各的圆环
   assert.deepEqual(result.windows, [
-    { label: { zh: "5小时", en: "5-hour" }, short: { zh: "5h", en: "5h" }, percentUsed: 0, percentRemaining: 1, remaining: 2000, total: 2000, resetAt: null, unit: "credits", stock: false },
-    { label: { zh: "本周", en: "weekly" }, short: { zh: "周", en: "wk" }, percentUsed: 92, percentRemaining: 0.079, remaining: 158, total: 2000, resetAt: 1792656212983, unit: "credits", stock: false },
+    { label: { zh: "5小时", en: "5-hour" }, short: { zh: "5h", en: "5h" }, percentUsed: 0, percentRemaining: 1, remaining: 2000, total: 2000, resetAt: null, unit: "credits", credits: false, stock: false },
+    { label: { zh: "本周", en: "weekly" }, short: { zh: "周", en: "wk" }, percentUsed: 92, percentRemaining: 0.079, remaining: 158, total: 2000, resetAt: 1792656212983, unit: "credits", credits: false, stock: false },
   ]);
   assert.deepEqual(result.display, { zh: "周余8%", en: "wk 8% left" });
   assert.match(result.detail.zh, /^5小时 剩余100% · 本周 剩余8%$/);
@@ -301,6 +302,10 @@ test("vouchers are shown instead of a zero cash balance, with their expiry", () 
     { NominalValue: "10.00", Status: "Available", ExpiryTime: "2028-01-01T00:00:00Z" },
   ] } };
   assert.deepEqual([aliyun.parse({ balance, coupons: stale }, day).display.zh, aliyun.parse({ balance, coupons: null }, day).display.zh, aliyun.parse(balance, day).display.zh], ["¥0.00", "¥0.00", "¥0.00"]);
+  // 余额是 0 的券不算：不然一张用光的券会把大字写成「代金券 ¥0.00」并标成用完，明明账户里还有现金余额
+  const cash = { Code: "200", Success: true, Data: { AvailableAmount: "500.00", AvailableCashAmount: "500.00", CreditAmount: "0.00", Currency: "CNY" } };
+  const usedUp = aliyun.parse({ balance: cash, coupons: { Data: { CashCoupon: [{ NominalValue: "100.00", Balance: "0", Status: "Available", ExpiryTime: "2027-01-01T00:00:00Z" }] } } }, day);
+  assert.deepEqual([usedUp.display.zh, usedUp.balance.voucher, usedUp.balance.total], ["¥500.00", undefined, 500]);
   // 多张：余额相加、写明张数、取最近的一次到期；30 天内到期时写明还剩几天
   const many = { Data: { CashCoupon: [
     { NominalValue: "100.00", Balance: "40.00", Status: "Available", ExpiryTime: "2027-01-10T12:00:00Z" },
@@ -524,32 +529,32 @@ test("magpie turns one gateway response into one result per upstream account", (
   // 主窗口（不带 aside 的 Total credits）画成仪表；Credits、Extra credits 是合计之下的两个池子，各说各的。
   // 合计并不整体重置（加量积分不重置），所以合计窗口不带重置时间：胶囊、悬停卡片、面板都不会说它「6 天后重置」
   assert.deepEqual([a.ok, a.source, a.label, a.kind, a.plan, a.readAt, a.lastServedAt], [true, "magpie", "WorkBuddy · A", "quota", "Free plan", Date.parse("2026-12-25T00:29:37Z"), Date.parse("2026-12-23T08:28:11Z")]);
-  // 合计窗口带单位（面板写「115 / 3,300 积分」）。这是积分存量（加量积分不重置），标了 stock：胶囊和面板以数量为主
-  assert.deepEqual(a.windows.map((window) => [window.label, window.short, window.percentRemaining, window.remaining, window.total, window.resetAt, window.unit, window.stock]), [[
-    { zh: "总积分", en: "Total credits" }, { zh: "总积分", en: "Total c…" }, 115 / 3300, 115, 3300, null, "credits", true,
+  // 合计窗口带单位（面板写「115 / 3,300 积分」）。这是积分账号（credits），而且是积分存量（加量积分不重置，stock）：胶囊和面板以数量为主
+  assert.deepEqual(a.windows.map((window) => [window.label, window.short, window.percentRemaining, window.remaining, window.total, window.resetAt, window.unit, window.credits, window.stock]), [[
+    { zh: "总积分", en: "Total credits" }, { zh: "总积分", en: "Total c…" }, 115 / 3300, 115, 3300, null, "credits", true, true,
   ]]);
   // Credits 在这里是套餐基础积分（照 WorkBuddy 自己的叫法）：随套餐周期重置；加量积分不重置。
   // 存量写数量不写百分比：总量是把两个规则不同的池子加起来的，「3%」不是任何一个周期的 3%
   assert.deepEqual([a.detail.zh, a.detail.en, a.display], [
-    "总积分 剩余 115 / 3,300 积分（基础积分 0 / 500 · 6d 15h 后重置 · 加量积分 162 / 2,800 · 不重置）",
-    "Total credits 115 / 3,300 credits left (Base credits 0 / 500 · resets in 6d 15h · Extra credits 162 / 2,800 · no reset)",
+    "总积分 115 / 3,300 积分 · 剩余 3.5%（积分 0 / 500 积分 · 剩余 0% · 6d 15h 后重置 · 额外积分 162 / 2,800 积分 · 剩余 5.8% · 不重置）",
+    "Total credits 115 / 3,300 credits · 3.5% left (Credits 0 / 500 credits · 0% left · resets in 6d 15h · Extra credits 162 / 2,800 credits · 5.8% left · no reset)",
     { zh: "115 积分", en: "115 credits" },
   ]);
   // 面板上一个池子一行：池子名 + 剩余 / 总量 + 各自的重置或到期（中英文各一组短语，不用界面去拆句子）；没有池子的账号是 []
-  assert.deepEqual(a.breakdown, { zh: "基础积分 0 / 500 · 6d 15h 后重置 · 加量积分 162 / 2,800 · 不重置", en: "Base credits 0 / 500 · resets in 6d 15h · Extra credits 162 / 2,800 · no reset" });
+  assert.deepEqual(a.breakdown, { zh: "积分 0 / 500 积分 · 剩余 0% · 6d 15h 后重置 · 额外积分 162 / 2,800 积分 · 剩余 5.8% · 不重置", en: "Credits 0 / 500 credits · 0% left · resets in 6d 15h · Extra credits 162 / 2,800 credits · 5.8% left · no reset" });
   assert.deepEqual(a.pools.map((pool) => [pool.label.zh, pool.label.en, pool.percent, pool.remaining, pool.total, pool.resetAt, pool.expiresAt, pool.expiring, pool.expiringSoon, pool.parts]), [
-    ["基础积分", "Base credits", 0, 0, 500, Date.parse("2026-12-31T15:59:59Z"), null, null, false, { zh: ["0 / 500", "6d 15h 后重置"], en: ["0 / 500", "resets in 6d 15h"] }],
-    ["加量积分", "Extra credits", 6, 162, 2800, null, null, null, false, { zh: ["162 / 2,800", "不重置"], en: ["162 / 2,800", "no reset"] }],
+    ["积分", "Credits", 0, 0, 500, Date.parse("2026-12-31T15:59:59Z"), null, null, false, { zh: ["0 / 500 积分", "剩余 0%", "6d 15h 后重置"], en: ["0 / 500 credits", "0% left", "resets in 6d 15h"] }],
+    ["额外积分", "Extra credits", 6, 162, 2800, null, null, null, false, { zh: ["162 / 2,800 积分", "剩余 5.8%", "不重置"], en: ["162 / 2,800 credits", "5.8% left", "no reset"] }],
   ]);
   const b = of("B");
-  // 账号 B 只有一个按周期重置的窗口：不是存量，照旧写百分比
-  assert.deepEqual([b.windows[0].stock, b.display, b.detail.zh], [false, { zh: "总积分余60%", en: "Total c… 60% left" }, "总积分 剩余60%"]);
+  // 账号 B 只有一个按周期重置的积分窗口：积分账号以数量为主（3,300 − 1,320 = 1,980），不是存量（百分比有意义）
+  assert.deepEqual([b.windows[0].stock, b.windows[0].credits, b.windows[0].resetAt, b.display, b.detail.zh], [false, true, Date.parse("2026-12-31T15:59:59Z"), { zh: "1,980 积分", en: "1,980 credits" }, "总积分 1,980 / 3,300 积分 · 剩余 60% · 6d 15h 后重置"]);
   assert.deepEqual([b.breakdown, b.pools], [null, []]);
   // 网关没给每日用量：没有「今日已用」
   assert.deepEqual([a.todayUsed, /今日已用/.test(a.detail.zh)], [null, false]);
   // magpie 是替上游读的：读得久了要让人知道这份数字有多旧
   const old = of("A", at + 5 * 3_600_000);
-  assert.deepEqual([old.detail.zh, old.detail.en], ["总积分 剩余 115 / 3,300 积分（基础积分 0 / 500 · 6d 10h 后重置 · 加量积分 162 / 2,800 · 不重置） · magpie 5 小时前读取", "Total credits 115 / 3,300 credits left (Base credits 0 / 500 · resets in 6d 10h · Extra credits 162 / 2,800 · no reset) · read by magpie 5 h ago"]);
+  assert.deepEqual([old.detail.zh, old.detail.en], ["总积分 115 / 3,300 积分 · 剩余 3.5%（积分 0 / 500 积分 · 剩余 0% · 6d 10h 后重置 · 额外积分 162 / 2,800 积分 · 剩余 5.8% · 不重置） · magpie 5 小时前读取", "Total credits 115 / 3,300 credits · 3.5% left (Credits 0 / 500 credits · 0% left · resets in 6d 10h · Extra credits 162 / 2,800 credits · 5.8% left · no reset) · read by magpie 5 h ago"]);
   assert.match(of("A", at + 3 * 86_400_000).detail.zh, / · magpie 3 天前读取$/);
   // 刚过 10 分钟的线（readAt 比 at 早 5 分 23 秒）才写：差一点不到就不写
   assert.doesNotMatch(of("A", at + 4 * 60_000).detail.zh, /magpie/);
@@ -557,21 +562,33 @@ test("magpie turns one gateway response into one result per upstream account", (
   // 读不出额度、带原因的账号：失败结果里原样带上 magpie 那句话，不给数字
   const z = magpie.parse(json, { fetchedAt: at, instance: { selector: { provider: "zcode", user: "ZCode" } } });
   assert.deepEqual([z.ok, z.label, z.error, z.message, z.windows], [false, "ZCode · ZCode", "source-error", "this account has no GLM Coding Plan", undefined]);
-  // 只有一个窗口的账号（Trae）：它就是仪表；窗口按周期重置，不是存量
+  // 只有一个窗口的账号（Trae）：它就是主窗口；积分账号、按周期重置——写数量（2,200 − 1,161.21），不是存量
   const trae = magpie.parse(json, { fetchedAt: at, instance: { selector: { provider: "trae-cn", user: "T" } } });
-  assert.deepEqual([trae.windows.length, trae.windows[0].label.zh, trae.windows[0].short.en, trae.windows[0].stock, trae.display.en], [1, "积分", "Credits", false, "Credits 47% left"]);
+  assert.deepEqual([trae.windows.length, trae.windows[0].label.zh, trae.windows[0].short.en, trae.windows[0].stock, trae.windows[0].credits, trae.windows[0].resetAt, trae.display], [1, "积分", "Credits", false, true, Date.parse("2026-12-25T02:52:17Z"), { zh: "1,038.79 积分", en: "1,038.79 credits" }]);
+  assert.equal(trae.detail.zh, "积分 1,038.79 / 2,200 积分 · 剩余 47.2% · 2h 17m 后重置");
+  // Trae 的真实形状（2026-12-30 实测）：没有 amount，只有总量和已用百分比——剩余按百分比折算；500 到月底清零、100 保留这类字段不参与计算
+  const traeLive = (used) => magpie.parse({ object: "list", data: [{ provider: "trae-cn", name: "Trae CN", plan: "Credits", user: "无问西东", readAt: "2026-12-30T15:03:11Z", windows: [
+    { name: "Credits", used, resetsAt: "2026-12-31T15:59:59Z", limit: 600, unit: "credits", runsOutAt: "2026-12-31T15:59:59Z", runsOut: 500, outlasts: 100, free: true, holdsWhy: "low" },
+  ], daily: { since: "2026-11-24", days: [{ day: "2026-11-26", used: 8.27 }], window: "Credits" } }] }, { fetchedAt: at, instance: { selector: { provider: "trae-cn", user: "无问西东" } } });
+  const fresh = traeLive(0);
+  assert.deepEqual([fresh.windows[0].remaining, fresh.windows[0].total, fresh.windows[0].credits, fresh.windows[0].stock, fresh.display, fresh.detail.zh], [600, 600, true, false, { zh: "600 积分", en: "600 credits" }, "积分 600 / 600 积分 · 剩余 100% · 6d 15h 后重置 · 500 积分 6d 15h 后到期 · 100 积分 保留 · 今日已用 0 积分"]);
+  assert.deepEqual([traeLive(12).windows[0].remaining, traeLive(12).display.zh], [528, "528 积分"]);
+  assert.equal(traeLive(100).windows[0].remaining, 0);
+  // 连总量也没有：算不出数量，就不是积分账号，照旧写百分比
+  const bare = magpie.parse({ object: "list", data: [{ provider: "trae-cn", name: "Trae CN", user: "T", windows: [{ name: "Credits", used: 52.78, remaining: 47.22, unit: "credits" }] }] }, { fetchedAt: at, instance: { selector: { provider: "trae-cn", user: "T" } } });
+  assert.deepEqual([bare.windows[0].credits, bare.windows[0].remaining, bare.display.zh], [false, null, "积分余47%"]);
   // 只有一个窗口、但不重置而是到期（只有加量积分的账号）：也是存量，写数量
   const onlyExtra = magpie.parse({ object: "list", data: [{ provider: "workbuddy", name: "WorkBuddy", user: "E", windows: [
     { name: "Extra credits", used: 50, remaining: 50, amount: 100, limit: 200, unit: "credits", runsOutAt: "2027-01-20T00:00:00Z", runsOut: 20 },
   ] }] }, { fetchedAt: at, instance: { selector: { provider: "workbuddy", user: "E" } } });
-  assert.deepEqual([onlyExtra.windows[0].stock, onlyExtra.display, onlyExtra.detail.zh], [true, { zh: "100 积分", en: "100 credits" }, "加量积分 剩余 100 / 200 积分"]);
+  assert.deepEqual([onlyExtra.windows[0].stock, onlyExtra.display, onlyExtra.detail.zh], [true, { zh: "100 积分", en: "100 credits" }, "额外积分 100 / 200 积分 · 剩余 50% · 不重置 · 20 积分 25d 23h 后到期"]);
   // 没有重置时间、也没有到期日、名字也不是加量积分那一类：拿不准是不是存量，照旧当周期额度
   const unknownKind = magpie.parse({ object: "list", data: [{ provider: "p", name: "P", user: "u", windows: [{ name: "Quota", used: 50, remaining: 50, amount: 100, limit: 200 }] }] }, { fetchedAt: at, instance: { selector: { provider: "p", user: "u" } } });
   assert.deepEqual([unknownKind.windows[0].stock, unknownKind.display.zh], [false, "Quota余50%"]);
   // 窗口全是拆分（没有主窗口）：拿它们当窗口；只给了用量没给百分比时按用量算。这个名字是赠送积分（bonus）、又没有重置时间：算存量，写数量
   const odd = { object: "list", data: [{ provider: "p", name: "P", user: "u", windows: [{ name: "Bonus Quota", amount: "3", limit: "12", unit: "credits", aside: true }] }] };
   const o = magpie.parse(odd, { fetchedAt: at, instance: { selector: { provider: "p", user: "u" } } });
-  assert.deepEqual([o.windows.length, o.windows[0].percentRemaining, o.windows[0].label, o.windows[0].stock, o.detail.zh], [1, 0.75, { zh: "Bonus Quota", en: "Bonus Quota" }, true, "Bonus Quota 剩余 9 / 12 积分"]);
+  assert.deepEqual([o.windows.length, o.windows[0].percentRemaining, o.windows[0].label, o.windows[0].stock, o.detail.zh], [1, 0.75, { zh: "Bonus Quota", en: "Bonus Quota" }, true, "Bonus Quota 9 / 12 积分 · 剩余 75%"]);
   // WorkBuddy 的实测形状（2026-12-25）：基础积分随套餐周期重置；加量积分不重置，最早一批 61.77 积分在 2027-01-20 到期。
   // 合计不带重置时间；加量那一行写「不重置」和到期；3 天内到期标出来，面板用警示色
   const live = (extra) => magpie.parse({ object: "list", data: [{ provider: "workbuddy", name: "WorkBuddy", user: "X", windows: [
@@ -582,8 +599,8 @@ test("magpie turns one gateway response into one result per upstream account", (
   const x = live({ runsOutAt: "2027-01-20T23:58:02Z", runsOut: 61.769 });
   assert.deepEqual([x.windows[0].resetAt, x.detail.zh, x.detail.en], [
     null,
-    "总积分 剩余14%（基础积分 剩余0% · 6d 15h 后重置 · 加量积分 剩余16% · 不重置 · 最早 61.77 积分 26d 23h 后到期）",
-    "Total credits 14% left (Base credits 0% left · resets in 6d 15h · Extra credits 16% left · no reset · 61.77 credits expire in 26d 23h)",
+    "总积分 剩余14%（积分 剩余0% · 6d 15h 后重置 · 额外积分 剩余16% · 不重置 · 61.77 积分 26d 23h 后到期）",
+    "Total credits 14% left (Credits 0% left · resets in 6d 15h · Extra credits 16% left · no reset · 61.77 credits expire in 26d 23h)",
   ]);
   assert.deepEqual([x.pools[1].expiresAt, x.pools[1].expiring, x.pools[1].expiringSoon], [Date.parse("2027-01-20T23:58:02Z"), 61.769, false]);
   assert.equal(live({ runsOutAt: "2026-12-27T00:00:00Z", runsOut: 5 }).pools[1].expiringSoon, true);
@@ -602,7 +619,7 @@ test("magpie turns one gateway response into one result per upstream account", (
     { name: "Credits", used: 0, remaining: 100, resetsAt: "2026-12-20T00:00:00Z", amount: 0, limit: 500, aside: true },
     { name: "Total credits", used: 20, remaining: 80, resetsAt: "2026-12-20T00:00:00Z", amount: 100, limit: 500 },
   ] }] }, { fetchedAt: at, instance: { selector: { provider: "workbuddy", user: "X" } } });
-  assert.deepEqual(rolledOver.pools.map((pool) => pool.parts.zh), [["500 / 500"]]);
+  assert.deepEqual(rolledOver.pools.map((pool) => pool.parts.zh), [["500 / 500 积分", "剩余 100%"]]);
   // 到期数量是 0：这批没有积分会在那时到期，不写这一句
   assert.deepEqual(live({ runsOutAt: "2027-01-20T23:58:02Z", runsOut: 0 }).pools[1].parts.zh, ["剩余16%", "不重置"]);
   // 网关的卡片接口按窗口记了每日用量：今日已用取合计那一行（合计 = 各池子之和，不能再加一遍）；今天没有记录就是 0
@@ -635,4 +652,64 @@ test("magpie turns one gateway response into one result per upstream account", (
   // 一个可用的数字都没有的窗口：不出结果
   const empty = { object: "list", data: [{ provider: "p", name: "P", user: "u", windows: [{ name: "Quota" }] }] };
   assert.equal(magpie.parse(empty, { fetchedAt: at, instance: { selector: { provider: "p", user: "u" } } }), null);
+});
+
+test("magpie: accounts of one upstream without a user name are told apart; known English reasons get a Chinese copy; the reset note says what expires and what carries over", () => {
+  const at = Date.parse("2026-12-30T15:35:00Z");
+  const parse = (data, selector) => magpie.parse({ object: "list", data }, { fetchedAt: at, instance: { selector } });
+  // 同一个上游、都没有账号名（免登录的上游会这样）：两张卡，靠序号区分，各读各的数字
+  const twins = { object: "list", data: [
+    { provider: "moonshot", name: "Moonshot", user: "", windows: [{ name: "Credits", used: 10, remaining: 90, limit: 100, unit: "credits" }] },
+    { provider: "moonshot", name: "Moonshot", user: "", windows: [{ name: "Credits", used: 20, remaining: 80, limit: 100, unit: "credits" }] },
+  ] };
+  const rows = magpie.accounts(twins);
+  assert.deepEqual(rows.map((row) => [row.key, row.label, row.selector]), [
+    ["moonshot/", "Moonshot", { provider: "moonshot", user: "" }],
+    ["moonshot/#1", "Moonshot #2", { provider: "moonshot", user: "", n: 1 }],
+  ]);
+  assert.deepEqual(rows.map((row) => magpie.parse(twins, { fetchedAt: at, instance: { selector: row.selector } }).display.zh), ["90 积分", "80 积分"]);
+  // 读不出账号的原因是网关插件写的英文：认得的短语换成中文（messageZh），原句照样带着；一句都认不出就不给中文
+  const z = parse([{ provider: "zcode", name: "ZCode", user: "ZCode", windows: [], error: "this account has no GLM Coding Plan, and ZCode's Start Plan has ended or was never started" }], { provider: "zcode", user: "ZCode" });
+  assert.deepEqual([z.message, z.messageZh], ["this account has no GLM Coding Plan, and ZCode's Start Plan has ended or was never started", "这个账号没有 GLM Coding Plan，ZCode 的 Start Plan 已结束或从未开通"]);
+  const unknown = parse([{ provider: "x", name: "X", user: "u", windows: [], error: "something else went wrong" }], { provider: "x", user: "u" });
+  assert.deepEqual([unknown.message, unknown.messageZh], ["something else went wrong", undefined]);
+  // 到点清零多少、保留多少（网关的 runsOut / outlasts）：Trae 的 600 里 500 月底清零、100 保留——记在合计（summary）上，
+  // 面板照 magpie 写「500 积分 过期于 …」「100 积分 保留」，悬停说明里也带上
+  const trae = parse([{ provider: "trae-cn", name: "Trae CN", user: "T", windows: [{ name: "Credits", used: 0, resetsAt: "2026-12-31T15:59:59Z", limit: 600, unit: "credits", runsOutAt: "2026-12-31T15:59:59Z", runsOut: 500, outlasts: 100, free: true }] }], { provider: "trae-cn", user: "T" });
+  assert.deepEqual(trae.pools, []);
+  assert.deepEqual([trae.summary.label.zh, trae.summary.remaining, trae.summary.total, trae.summary.used, trae.summary.usedPercent, trae.summary.leftPercent, trae.summary.resetAt, trae.summary.expiresAt, trae.summary.expiring, trae.summary.expiringSoon, trae.summary.carries, trae.summary.pace, trae.summary.today],
+    ["积分", 600, 600, 0, 0, 100, Date.parse("2026-12-31T15:59:59Z"), Date.parse("2026-12-31T15:59:59Z"), 500, true, 100, null, null]);
+  assert.deepEqual([trae.summary.parts.zh, trae.summary.parts.en], [
+    ["600 / 600 积分", "剩余 100%", "1d 后重置", "500 积分 1d 后到期", "100 积分 保留"],
+    ["600 / 600 credits", "100% left", "resets in 1d", "500 credits expire in 1d", "100 credits carry over"],
+  ]);
+  assert.equal(trae.detail.zh, "积分 600 / 600 积分 · 剩余 100% · 1d 后重置 · 500 积分 1d 后到期 · 100 积分 保留");
+  assert.equal(trae.detail.en, "Credits 600 / 600 credits · 100% left · resets in 1d · 500 credits expire in 1d · 100 credits carry over");
+  // 只给了保留数：清零数 = 剩余 − 保留
+  const keptOnly = parse([{ provider: "trae-cn", name: "Trae CN", user: "T", windows: [{ name: "Credits", used: 50, resetsAt: "2027-01-31T15:59:59Z", limit: 600, unit: "credits", outlasts: 100 }] }], { provider: "trae-cn", user: "T" });
+  assert.deepEqual([keptOnly.summary.carries, keptOnly.summary.expiring], [100, 200]);
+  // 到期不在重置那一刻的（这批积分在重置之前就到期）：按它自己的到期写，不算「到点清零 / 保留」；重置时间已经过了的什么都不写
+  const earlier = parse([{ provider: "p", name: "P", user: "u", windows: [{ name: "Credits", used: 50, resetsAt: "2027-01-31T15:59:59Z", limit: 600, unit: "credits", runsOutAt: "2027-01-10T00:00:00Z", runsOut: 100 }] }], { provider: "p", user: "u" });
+  assert.deepEqual([earlier.summary.expiresAt, earlier.summary.expiring, earlier.summary.carries, earlier.detail.zh], [Date.parse("2027-01-10T00:00:00Z"), 100, null, "积分 300 / 600 积分 · 剩余 50% · 32d 后重置 · 100 积分 10d 8h 后到期"]);
+  // 存量（WorkBuddy：加量积分不重置）：合计不写重置时间、不写「到点清零 / 保留」；各个池子的结构化字段照给（面板分块画）
+  const stock = parse([{ provider: "workbuddy", name: "WorkBuddy", user: "A", windows: [
+    { name: "Credits", used: 100, remaining: 0, resetsAt: "2026-12-31T15:59:59Z", amount: 500, limit: 500, unit: "credits", aside: true },
+    { name: "Extra credits", used: 50, remaining: 50, amount: 100, limit: 200, unit: "credits", runsOutAt: "2027-01-20T00:00:00Z", runsOut: 20, aside: true },
+    { name: "Total credits", used: 60, remaining: 40, resetsAt: "2026-12-31T15:59:59Z", amount: 600, limit: 1000, unit: "credits", runsOutAt: "2026-12-31T15:59:59Z", runsOut: 500, outlasts: 100 },
+  ] }], { provider: "workbuddy", user: "A" });
+  assert.deepEqual([stock.summary.resetAt, stock.summary.carries, stock.summary.remaining, stock.summary.total, stock.summary.leftPercent], [null, null, 400, 1000, 40]);
+  assert.deepEqual(stock.pools.map((pool) => [pool.label.zh, pool.remaining, pool.total, pool.leftPercent, pool.resetAt, pool.expiresAt, pool.expiring, pool.carries]), [
+    ["积分", 0, 500, 0, Date.parse("2026-12-31T15:59:59Z"), null, null, null],
+    ["额外积分", 100, 200, 50, null, Date.parse("2027-01-20T00:00:00Z"), 20, null],
+  ]);
+  const past = parse([{ provider: "trae-cn", name: "Trae CN", user: "T", windows: [{ name: "Credits", used: 0, resetsAt: "2026-12-01T15:59:59Z", limit: 600, unit: "credits", runsOutAt: "2026-12-01T15:59:59Z", runsOut: 500, outlasts: 100 }] }], { provider: "trae-cn", user: "T" });
+  assert.deepEqual([past.summary.resetAt, past.summary.expiresAt, past.summary.carries], [null, null, null]);
+  // 配速：网关给了周期起点（holds.since）才算——已用比例 ÷ 周期已过时间 − 1。周期 10 天过了 6 天（60%）、已用 90% → +50%
+  const paced = parse([{ provider: "trae-cn", name: "Trae CN", user: "T", windows: [{ name: "Credits", used: 90, resetsAt: "2027-01-03T15:35:00Z", limit: 600, unit: "credits", holds: { since: "2026-12-24T15:35:00Z" } }] }], { provider: "trae-cn", user: "T" });
+  assert.ok(Math.abs(paced.summary.pace - 0.5) < 0.02, String(paced.summary.pace));
+  assert.equal(parse([{ provider: "trae-cn", name: "Trae CN", user: "T", windows: [{ name: "Credits", used: 90, resetsAt: "2027-01-03T15:35:00Z", limit: 600, unit: "credits" }] }], { provider: "trae-cn", user: "T" }).summary.pace, null);
+  // 今日已用的单位跟着窗口走
+  const tokens = parse([{ provider: "p", name: "P", user: "u", windows: [{ name: "Credits", used: 50, limit: 1000, unit: "tokens" }], daily: { since: "2026-12-30", days: [{ day: "2026-12-30", used: 12.5 }], window: "Credits" } }], { provider: "p", user: "u" });
+  assert.match(tokens.detail.zh, / · 今日已用 12\.5 tokens$/);
+  assert.match(tokens.detail.en, / · 12\.5 tokens used today$/);
 });

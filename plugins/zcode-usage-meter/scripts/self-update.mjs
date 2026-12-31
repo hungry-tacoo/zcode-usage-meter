@@ -79,7 +79,10 @@ export function createSelfUpdater({ pluginId, spawn: spawnImpl = spawn, execPath
         let child;
         try {
           // 用 ZCode 自己的可执行文件当 Node 跑（和 ZCode 启动 app-server 的方式一样），不依赖用户机器上装没装 node。
-          child = spawnImpl(execPath, [cli, "plugins", "update", pluginId, "--json"], { env: { ...env, ELECTRON_RUN_AS_NODE: "1" }, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+          // NODE_USE_SYSTEM_CA=1 让这个子进程在 Node 自带的根证书之外也信操作系统信任的根证书（宿主的环境里已经有就不覆盖）：
+          // 本机的代理、企业网关重签了 GitHub 的证书时，不加它更新命令会以 UNABLE_TO_VERIFY_LEAF_SIGNATURE 失败——
+          // ZCode 的扩展宿主进程里这个变量不生效（2026-12-31 实测），所以在这里给子进程兜底。它不是关闭校验。
+          child = spawnImpl(execPath, [cli, "plugins", "update", pluginId, "--json"], { env: { NODE_USE_SYSTEM_CA: "1", ...env, ELECTRON_RUN_AS_NODE: "1" }, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
         } catch (error) {
           finish({ ok: false, error: "spawn", detail: cleanLine(error?.code ?? error?.message) });
           return;

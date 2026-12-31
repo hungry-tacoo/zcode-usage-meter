@@ -26,8 +26,14 @@
   body { margin: 0; padding: 16px; background: var(--bg); color: var(--text);
     font: 13px/1.5 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
   header { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
-  h1 { font-size: 16px; margin: 0; font-weight: 650; letter-spacing: -.01em; }
+  h1 { font-size: 16px; margin: 0; font-weight: 650; letter-spacing: -.01em; white-space: nowrap; }
   .muted { color: var(--muted); font-size: 12px; }
+  /* 席位名可收缩：窄面板下先把它截成省略号（完整文字在悬停提示里），不把「实时」和主题按钮挤到第二行。
+     但不无限缩：最少留 170px（约 13 个字），比这还窄就整行换到标题下面（flex-wrap 会替它换行，后面的「实时」和主题按钮留在上一行末尾） */
+  #session { flex: 1 1 170px; min-width: 170px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* 标题行靠右的一组：实时状态 + 主题按钮，不换行、不被挤走 */
+  #status, #theme { flex-shrink: 0; white-space: nowrap; }
+  #theme { margin-left: 0; padding: 2px 9px; font-size: 12px; line-height: 1.4; }
   .chip { font-size: 11px; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); background: var(--panel); }
   .chip.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, transparent); background: color-mix(in srgb, var(--ok) 10%, transparent); }
   .chip.bad { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 40%, transparent); background: color-mix(in srgb, var(--bad) 10%, transparent); }
@@ -41,7 +47,19 @@
   /* 更新失败的原因：标题下面单独一行，整行宽、正常换行（写进胶囊会挤成一个多行的大圆泡） */
   #updateNote { flex-basis: 100%; font-size: 12px; line-height: 1.6; color: var(--warn); overflow-wrap: anywhere; }
   #updateNote[hidden] { display: none; }
-  #theme { margin-left: auto; }
+  /* 更新进行中 / 已更新待重启：同样在标题下面占一行，但写成看得见的说明（强调色，不靠悬停才发现要重启）。
+     进行中的那行前面有一根来回滑动的细条：ZCode 的更新命令不输出进度，只能表明「还在跑」，秒数一直在走 */
+  #updateNote.progress, #updateNote.restart { display: flex; align-items: center; gap: 10px; padding: 7px 12px; border-radius: 8px; font-size: 13px; font-weight: 600; color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 10%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent); }
+  #updateNote.restart { padding-left: 10px; }
+  .update-bar { flex: 0 0 72px; height: 4px; border-radius: 2px; background: color-mix(in srgb, var(--accent) 18%, transparent); position: relative; overflow: hidden; }
+  .update-bar::after { content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 40%; border-radius: 2px; background: var(--accent); animation: update-slide 1.1s ease-in-out infinite -.55s; }
+  @keyframes update-slide { from { transform: translateX(-100%); } to { transform: translateX(260%); } }
+  @media (prefers-reduced-motion: reduce) { .update-bar::after { animation: none; width: 100%; opacity: .5; } }
+  /* 更新中 / 已更新的标签不可点：按钮外形不变，只是鼠标不再是手型 */
+  button.chip:disabled { cursor: default; }
+  button.chip.update:disabled:hover { border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
+  button.chip.bad:disabled:hover { border-color: color-mix(in srgb, var(--bad) 40%, transparent); }
   button, input { font: inherit; color: inherit; }
   button { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 5px 12px; cursor: pointer; box-shadow: var(--shadow); }
   input { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; width: 100%; }
@@ -98,6 +116,10 @@
   /* GLM 席位的高峰 / 非高峰标签：高峰（全价）橙色，非高峰（5 折）绿色 */
   .plan .head .tag.peak { background: color-mix(in srgb, var(--warn) 16%, transparent); color: var(--warn); }
   .plan .head .tag.offpeak { background: color-mix(in srgb, var(--ok) 16%, transparent); color: var(--ok); }
+  /* 时段的具体时间：标题下一行小字，颜色跟着标签（高峰橙、非高峰绿）；窄面板里允许折行 */
+  .plan .peakline { margin: -2px 0 8px; font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
+  .plan .peakline.peak { color: var(--warn); }
+  .plan .peakline.offpeak { color: var(--ok); }
   /* 卡片很窄时标题自己折行，右上角的「当前」「缓存值」「隐藏」不跟着竖着拆成两行 */
   .plan .head strong { min-width: 0; overflow-wrap: anywhere; }
   .plan .head .headRight { flex-shrink: 0; white-space: nowrap; }
@@ -114,6 +136,8 @@
   .plan .accounts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(96px, 100%), 1fr)); gap: 14px 10px; min-width: 0; }
   .plan .account { min-width: 0; display: flex; flex-direction: column; }
   .plan .account .who { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 4px 6px; margin-bottom: 8px; font-size: 12px; font-weight: 500; text-align: center; overflow-wrap: anywhere; }
+  /* 账号名后面的「N 分钟前用过」（网关最近一次经它回答请求）：小字、次要色 */
+  .plan .account .who .served { font-size: 11px; font-weight: 400; color: var(--muted); white-space: nowrap; }
   /* 格子里的拆分说明与仪表下的说明对齐（居中）；每一项是一个不拆开的小块（见 appendBody），窄了在项与项之间换行 */
   .plan .account .note, .plan .account .pool { text-align: center; }
   .plan .note .part, .plan .pool .part, .plan .money .part { display: inline-block; max-width: 100%; vertical-align: top; }
@@ -160,9 +184,14 @@
   /* 余额降到用户设的提醒线以内变橙、为 0 变红（级别由扩展端算好放在 result.level；平时是表示余额的绿色） */
   .plan .money.low b { color: var(--warn); }
   .plan .money.empty b { color: var(--bad); }
-  /* 积分存量（不会按周期重置的额度）：大字写剩余数量，颜色用普通的文字色——没有「占周期的百分之几」，就不拿颜色暗示好坏。
-     在账号格子里大字和说明上下排、居中；下面的池子行用一条虚线隔开 */
+  /* 积分账号（.money.stock，存量与按周期重置的积分共用这套版式）：大字写剩余数量。在账号格子里大字和说明上下排、居中；
+     下面的池子行用一条虚线隔开。存量（不会按周期重置，如 WorkBuddy 的加量积分）颜色用普通的文字色——没有「占周期的百分之几」，
+     就不拿颜色暗示好坏 */
   .plan .money.stock b { color: var(--text); }
+  /* 按周期重置的积分（.periodic，如 Trae 的月度积分）：百分比仍有意义，平时是表示余额的绿色，剩到 20% 以下变橙、5% 以下变红 */
+  .plan .money.stock.periodic b { color: var(--c-cache); }
+  .plan .money.stock.periodic.low b { color: var(--warn); }
+  .plan .money.stock.periodic.empty b { color: var(--bad); }
   /* 存量数字太长（上万、带小数）时缩小字号，账号格子只有一百多像素宽 */
   .plan .money.stock b.long { font-size: 20px; }
   .plan .money.stock b.xlong { font-size: 16px; }
@@ -170,6 +199,32 @@
   .plan .freshness { margin-top: 6px; font-size: 11px; color: var(--muted); text-align: center; white-space: nowrap; }
   .plan .account .money.stock { flex-direction: column; align-items: center; gap: 2px; padding: 8px 0 4px; }
   .plan .money.stock + .pools { margin-top: 4px; padding-top: 8px; border-top: 1px dashed var(--line); }
+  /* 积分账号照 magpie 的样子分块（.cb）：小字标签、「剩余 / 总量 积分 · 剩余 X%」（数量加粗）、细进度条（画剩余，颜色沿用面板的阈值）、次要行。
+     两个池子并排放在一行（.cb-row），格子窄了自动上下排；合计（.total）横跨整行，上面一条虚线 */
+  .plan .cb { min-width: 0; margin-bottom: 10px; }
+  .plan .cb-label { font-size: 11px; line-height: 1.4; color: var(--muted); }
+  .plan .cb-num { font-size: 12px; line-height: 1.5; color: var(--text); word-break: keep-all; overflow-wrap: anywhere; }
+  .plan .cb-num b { font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
+  .plan .cb-qty, .plan .cb-pct { white-space: nowrap; }
+  .plan .cb-pct { color: var(--muted); }
+  .plan .cb-bar { height: 4px; margin: 5px 0 6px; border-radius: 2px; background: var(--line); overflow: hidden; }
+  .plan .cb-bar i { display: block; height: 100%; border-radius: 2px; background: var(--accent); }
+  .plan .cb.low .cb-bar i { background: var(--warn); }
+  .plan .cb.bad .cb-bar i { background: var(--bad); min-width: 3px; }
+  .plan .cb.bad .cb-bar { background: color-mix(in srgb, var(--bad) 28%, transparent); }
+  .plan .cb-sub { font-size: 11px; line-height: 1.5; color: var(--muted); word-break: keep-all; overflow-wrap: anywhere; }
+  .plan .cb-sub.tight, .plan .cb-sub.behind { color: var(--warn); }
+  .plan .cb-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 0 14px; }
+  .plan .cb-row .cb { margin-bottom: 0; }
+  .plan .cb.total { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--line); }
+  /* 汇总块（全部 N 个账号）：每个池子一行，标签在左、数字在右，下面一根细条 */
+  .plan .cb-group { margin-bottom: 12px; padding: 8px 10px 2px; border-radius: 8px; background: color-mix(in srgb, var(--text) 4%, transparent); }
+  .plan .cb-group-head { font-size: 11px; font-weight: 500; color: var(--muted); margin-bottom: 7px; }
+  .plan .cb.row { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 8px; margin-bottom: 7px; padding-bottom: 7px; border-bottom: 1px solid var(--line); }
+  .plan .cb.row:last-child { margin-bottom: 0; padding-bottom: 2px; border-bottom: 0; }
+  .plan .cb.row .cb-bar { flex-basis: 100%; margin: 4px 0 0; }
+  /* 套餐名（Free Plan、Credits……）：账号名或标题旁边的小字 */
+  .plan .who .planname, .plan .headRight .planname { font-size: 11px; font-weight: 400; color: var(--muted); white-space: nowrap; }
   /* 隐藏后的来源：额度来源底部一小行，点名字逐个恢复，或全部恢复。规则里写了 display，hidden 属性要单独指定才生效 */
   #quotaTop .hiddenbar[hidden] { display: none; }
   #quotaTop .hiddenbar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--line); font-size: 12px; color: var(--muted); }
@@ -313,7 +368,14 @@
       staleReadBefore: "magpie ", staleReadMin: " 分钟前读取", staleReadHour: " 小时前读取", staleReadTip: "这份数字是 magpie 替上游读的，插件每次只是向它要一份；多久重新读一次由 magpie 自己安排",
       // GLM 的高峰时段标签；余额为什么变橙 / 变红
       peakTag: "全价", offPeakTag: "5 折", peakTip: "GLM Coding Plan 的高峰时段是工作日 14:00–18:00（北京时间）：此时按全价扣积分，其余时段按 5 折。个人版与团队版相同。",
-      lowTitle: "余额已低于插件设置里的「余额提醒线」", emptyTitle: "余额已是 0",
+      // 时段的具体时间：标题下的一行，不悬停也看得到
+      peakLine: "高峰时段（工作日 14:00–18:00，北京时间）：现在按全价扣积分，18:00 后回到 5 折。", offPeakLine: "现在是非高峰时段，积分按 5 折扣；高峰时段（工作日 14:00–18:00，北京时间）按全价。",
+      lowTitle: "余额已降到插件设置里的「余额提醒线」及以下", emptyTitle: "余额已是 0",
+      // 多账号卡片里：网关最近一次经这个账号回答请求是多久之前（servedBefore 在中文里是空的，英文里是 "used "）
+      servedNow: "刚刚用过", servedBefore: "", servedMin: " 分钟前用过", servedHour: " 小时前用过", servedDay: " 天前用过",
+      // 积分账号的分块（照 magpie 的用量页）：每块的标签行、数值行、次要行
+      cbLeft: "剩余", cbResetsAt: "重置于", cbExpiresAt: "过期于", cbCarries: "保留", cbPace: "配速", cbToday: "今天", cbAllAccounts: "全部 {n} 个账号",
+      cbInPrefix: "", cbInMin: " 分钟后", cbInHour: " 小时后", cbInDay: " 天后",
       // 今日消费按模型（阿里云百炼）
       todayByModel: "今日按模型：", otherModels: "其它", moreModelsBefore: " 等 ", moreModelsAfter: " 个",
       // 来源查询失败：认得的错误码配一句能照着做的话
@@ -337,6 +399,10 @@
       updateRun: "更新到", updateRunTip: "点一下就更新：由 ZCode 自带的更新命令下载并安装，装完需要重启 ZCode。", updateManual: "也可以到 设置 → 插件 里点「更新」。", updateCurrent: "当前版本",
       updating: "正在更新…", updateFailed: "更新失败 · 点此重试", updateReason: "原因：",
       updatedTag: "已更新到", updatedTip: "重启 ZCode（完全退出再打开）后生效；重启之前运行的还是旧版本。",
+      // 标题下面那一行（不用悬停就看得见）：更新中 =「正在下载并安装 x · 已用 N 秒（通常 10–30 秒），请不要关闭 ZCode。」
+      // 更新完 =「已更新到 x，请完全退出并重启 ZCode 后生效；重启之前运行的还是 y。」
+      updateProgress: "正在下载并安装", updateElapsed: "已用", updateSeconds: "秒", updateTypical: "（通常 10–30 秒）", updateKeepOpen: "，请不要关闭 ZCode。",
+      updatedNote: "，请完全退出并重启 ZCode 后生效", updatedNoteOld: "；重启之前运行的还是", updatedEnd: "。",
       noSession: "未识别到会话"
     },
     en: {
@@ -360,14 +426,18 @@
       hideCard: "Hide", hideTip: "Hide this card (restore it at the bottom of the quota section)",
       hiddenLabel: "Hidden:", restore: "Restore", restoreAll: "Restore all",
       allHidden: "All quota sources are hidden. Restore them below.",
-      creditsUnit: "credits", usedToday: "Used today", poolSep: ", ", creditsLeft: "of",
+      creditsUnit: "credits", usedToday: "Used today", poolSep: ", ", creditsLeft: "Total",
       bindingOpen: "\"", bindingClose: "\"", bindingSep: ", ", bindingSpent: " is used up", bindingOpenParen: " (", bindingCloseParen: ")", bindingResetsBefore: "resets in ", bindingResetsAfter: "", bindingLead: " — until then, ", bindingTail: " cannot be used either.",
       reloadKeys: "Reload keys", reloadKeysTip: "Reload the keys configured in ZCode: click after changing a key, no restart needed", reloading: "Reloading…",
       reloaded: "Keys reloaded", reloadedSame: ": no key changed", reloadedChanged: ": new keys in use", reloadedSources: " sources", keysChanged: "Keys changed in ZCode and were reloaded automatically",
       staleReadBefore: "read by magpie ", staleReadMin: " min ago", staleReadHour: " h ago", staleReadTip: "magpie reads the vendor for this account; the plugin only asks magpie, and magpie decides when to read again",
       // GLM's peak-hours tag; why a balance is orange / red
       peakTag: "Full price", offPeakTag: "50% off", peakTip: "GLM Coding Plan peak hours are Mon–Fri 14:00–18:00 (UTC+8): full price then, 50% off at other times. Same for personal and team plans.",
-      lowTitle: "Below the low-balance line set in the plugin settings", emptyTitle: "Balance is 0",
+      peakLine: "Peak hours (Mon–Fri 14:00–18:00, UTC+8): full price now, 50% off again after 18:00.", offPeakLine: "Off-peak now: credits count at 50%. Peak hours (Mon–Fri 14:00–18:00, UTC+8) are full price.",
+      lowTitle: "Balance has reached the low-balance line set in the plugin settings", emptyTitle: "Balance is 0",
+      servedNow: "used just now", servedBefore: "used ", servedMin: " min ago", servedHour: " h ago", servedDay: " d ago",
+      cbLeft: "left", cbResetsAt: "resets at", cbExpiresAt: "expires", cbCarries: "carry over", cbPace: "pace", cbToday: "today", cbAllAccounts: "all {n} accounts",
+      cbInPrefix: "in ", cbInMin: " min", cbInHour: " h", cbInDay: " d",
       todayByModel: "Today by model — ", otherModels: "other", moreModelsBefore: " and ", moreModelsAfter: " more",
       errColon: ": ", errOpen: " (", errClose: ")",
       errAuth: "the key is invalid or not allowed; check the provider settings in ZCode", errRate: "the vendor is rate-limiting requests; try again later", errServer: "the vendor's API has a temporary problem; try again later",
@@ -387,6 +457,8 @@
       updateRun: "Update to", updateRunTip: "One click updates the plugin: ZCode's own update command downloads and installs it, then ZCode needs a restart.", updateManual: "Settings → Plugins has the same button.", updateCurrent: "Installed version",
       updating: "Updating…", updateFailed: "Update failed · click to retry", updateReason: "Reason — ",
       updatedTag: "Updated to", updatedTip: "Takes effect after ZCode restarts (fully quit and reopen); until then the old version keeps running.",
+      updateProgress: "Downloading and installing", updateElapsed: "", updateSeconds: "s elapsed", updateTypical: " (usually 10–30 s)", updateKeepOpen: ", keep ZCode open.",
+      updatedNote: ". Fully quit and restart ZCode to apply", updatedNoteOld: " — until then this keeps running:", updatedEnd: ".",
       noSession: "No session detected"
     }
 
@@ -435,6 +507,106 @@
   function until(resetAt) {
     var text = left(resetAt);
     return text === t.resetsSoon ? text : t.resetsIn + " " + text;
+  }
+  // 网关最近一次经这个账号回答请求是多久之前：「刚刚用过」「10 分钟前用过」「3 小时前用过」「5 天前用过」。
+  // 时间不是数字、或将来的，就不说
+  function servedText(at) {
+    var diff = Date.now() - at;
+    if (!Number.isFinite(diff) || diff < 0) return "";
+    if (diff < 60000) return t.servedNow;
+    if (diff < 3600000) return t.servedBefore + Math.round(diff / 60000) + t.servedMin;
+    if (diff < 86400000) return t.servedBefore + Math.round(diff / 3600000) + t.servedHour;
+    return t.servedBefore + Math.round(diff / 86400000) + t.servedDay;
+  }
+  // 一个时刻的钟点：当天只写「23:59」，别的日子带上日期（「1月24日 11:04」/「Jan 24, 11:04」）
+  var dayFormatter = { zh: new Intl.DateTimeFormat("zh-CN", { month: "long", day: "numeric" }), en: new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" }) };
+  var clockFormatter = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" });
+  function clock(at) {
+    var date = new Date(at), today = new Date();
+    var time = clockFormatter.format(date);
+    return date.toDateString() === today.toDateString() ? time : dayFormatter[language].format(date) + " " + time;
+  }
+  // 距某个时刻还有多久，照 magpie 的说法：整单位（「15 小时后」「24 天后」），不带零头
+  function inWords(at) {
+    var diff = at - Date.now();
+    if (diff < 3600000) return t.cbInPrefix + Math.max(1, Math.round(diff / 60000)) + t.cbInMin;
+    if (diff < 86400000) return t.cbInPrefix + Math.round(diff / 3600000) + t.cbInHour;
+    return t.cbInPrefix + Math.round(diff / 86400000) + t.cbInDay;
+  }
+  // 百分比：最多一位小数（15.8%、100%、0%）
+  function percent1(value) { return String(Math.round(value * 10) / 10) + "%"; }
+
+  // 一个池子（或合计）的一块，照 magpie 的画法：小字标签、「剩余 / 总量 积分 · 剩余 X%」（数量加粗）、进度条（画的是剩余）、
+  // 次要行（重置于几点 · 多久后 / 多少积分 过期于… · 多久后 / 多少积分保留 / 配速 / 今天用了多少）。
+  // 颜色沿用面板的阈值：剩到 20% 以下橙、5% 以下红；neutral（合计是不重置的存量，百分比没有意义）用普通强调色。
+  // row：汇总行的紧凑画法——标签在左、数字在右，下面一根细条。
+  function creditBlock(pool, options) {
+    options = options || {};
+    var left = Number.isFinite(pool.leftPercent) ? pool.leftPercent : null;
+    var level = left == null || options.neutral ? "" : left <= 5 ? " bad" : left <= 20 ? " low" : "";
+    var block = document.createElement("div"); block.className = "cb" + (options.total ? " total" : "") + (options.row ? " row" : "") + level;
+    var label = document.createElement("div"); label.className = "cb-label"; label.textContent = pool.label ? pool.label[language] : ""; block.appendChild(label);
+    var num = document.createElement("div"); num.className = "cb-num";
+    if (Number.isFinite(pool.remaining) && Number.isFinite(pool.total) && pool.total > 0) {
+      var big = document.createElement("b"); big.textContent = count(pool.remaining);
+      var qty = document.createElement("span"); qty.className = "cb-qty"; qty.appendChild(big);
+      qty.appendChild(document.createTextNode(" / " + count(pool.total) + " " + t.creditsUnit)); num.appendChild(qty);
+      if (left != null) { var pct = document.createElement("span"); pct.className = "cb-pct"; pct.textContent = " · " + t.cbLeft + " " + percent1(left); num.appendChild(pct); }
+    } else {
+      num.textContent = left != null ? t.cbLeft + " " + percent1(left) : "—";
+    }
+    block.appendChild(num);
+    var bar = document.createElement("div"); bar.className = "cb-bar";
+    var fill = document.createElement("i"); fill.style.width = (left != null ? Math.max(0, Math.min(100, left)) : 0) + "%"; bar.appendChild(fill); block.appendChild(bar);
+    if (!options.row) {
+      var now = Date.now();
+      var notes = [];
+      if (Number.isFinite(pool.resetAt) && pool.resetAt > now) notes.push(t.cbResetsAt + " " + clock(pool.resetAt) + " · " + inWords(pool.resetAt));
+      if (Number.isFinite(pool.expiresAt) && pool.expiresAt > now && Number.isFinite(pool.expiring)) notes.push({ text: count(pool.expiring) + " " + t.creditsUnit + " " + t.cbExpiresAt + " " + clock(pool.expiresAt) + " · " + inWords(pool.expiresAt), tight: pool.expiringSoon === true });
+      if (Number.isFinite(pool.carries) && pool.carries > 0) notes.push(count(pool.carries) + " " + t.creditsUnit + " " + t.cbCarries);
+      // 配速按「剩余」的说法写符号：正数是剩下的比日历进度多（用得慢），负数是用得快（警示色）
+      if (Number.isFinite(pool.pace)) notes.push({ text: t.cbPace + " " + (pool.pace > 0 ? "−" : "+") + Math.abs(Math.round(pool.pace * 100)) + "%", behind: pool.pace > 0 });
+      // 今天用过的才写（三个「今天 0」只是噪音）
+      if (Number.isFinite(pool.today) && pool.today > 0) notes.push(t.cbToday + " " + count(pool.today));
+      notes.forEach(function (note) {
+        var line = document.createElement("div"); line.className = "cb-sub" + (note.tight ? " tight" : "") + (note.behind ? " behind" : "");
+        line.textContent = typeof note === "string" ? note : note.text; block.appendChild(line);
+      });
+    }
+    return block;
+  }
+
+  // 积分账号的正文（扩展端给了 result.summary 时）：各个池子一块（WorkBuddy：积分 | 额外积分，并排放、窄了上下排），合计（总积分）横跨整行。
+  function appendCredits(container, result, stock) {
+    var pools = Array.isArray(result.pools) ? result.pools : [];
+    if (pools.length) {
+      var row = document.createElement("div"); row.className = "cb-row";
+      pools.forEach(function (pool) { row.appendChild(creditBlock(pool, {})); });
+      container.appendChild(row);
+    }
+    // 合计那一块：账号是不重置的存量、又有几个规则不同的池子时（WorkBuddy），合计的百分比没有意义，进度条用普通强调色
+    container.appendChild(creditBlock(result.summary, { total: true, neutral: stock && pools.length > 0 }));
+  }
+
+  // 同一上游的多个账号：顶部一块「全部 N 个账号」的汇总（照 magpie）——每个池子一行合计，标签在左、数字在右，下面一根细条。
+  function appendGroupSummary(card, results) {
+    var sums = [];
+    results.forEach(function (result) {
+      (Array.isArray(result.pools) ? result.pools : []).concat(result.summary ? [result.summary] : []).forEach(function (pool) {
+        if (!pool || !Number.isFinite(pool.remaining) || !Number.isFinite(pool.total)) return;
+        var sum = null;
+        for (var i = 0; i < sums.length; i++) if (sums[i].key === pool.label.en) sum = sums[i];
+        if (!sum) { sum = { key: pool.label.en, label: pool.label, remaining: 0, total: 0 }; sums.push(sum); }
+        sum.remaining += pool.remaining; sum.total += pool.total;
+      });
+    });
+    if (!sums.length) return;
+    var group = document.createElement("div"); group.className = "cb-group";
+    var head = document.createElement("div"); head.className = "cb-group-head"; head.textContent = t.cbAllAccounts.replace("{n}", String(results.length)); group.appendChild(head);
+    sums.forEach(function (sum) {
+      group.appendChild(creditBlock({ label: sum.label, remaining: sum.remaining, total: sum.total, leftPercent: sum.total > 0 ? (sum.remaining / sum.total) * 100 : null }, { row: true }));
+    });
+    card.appendChild(group);
   }
   // 页签与页面大标题一起换：Token 模式是伴生插件的 Token 面板，不能写「用量与额度」
   function applyTitle() {
@@ -708,46 +880,96 @@
   }
 
   // 标题旁的更新控件（#updateTag 是个按钮）：查到新版本 →「更新到 x.y.z」，点了调用扩展端的 update 工具（由 ZCode 自带的更新命令安装）；
-  // 正在更新 →「正在更新…」；点过并成功 →「已更新到 x.y.z」并提示重启；点过但失败 → 按钮写成「更新失败 · 点此重试」，
-  // 原因另起一行放在标题下面（#updateNote）。版本号与失败原因都来自扩展端，一律用 textContent 放进去，不拼 HTML。
+  // 正在更新 →「正在更新…」；点过并成功 →「已更新到 x.y.z」；点过但失败 → 按钮写成「更新失败 · 点此重试」。
+  // 标题下面另有一行（#updateNote），不用悬停就看得见：更新中是细条 +「正在下载并安装 x · 已用 N 秒」；更新完是「请完全退出并重启 ZCode」；失败是原因。
+  // 版本号与失败原因都来自扩展端，一律用 textContent 放进去，不拼 HTML。
   var latestQuota = null; // 最近一次读到的额度工具返回：点按钮时据此判断有没有可更新的版本
   var updateFailure = null; // { detail }：上一次点「更新」失败的原因；更新成功或没有新版本可更新时清掉
   var updateClickBusy = false; // 「更新」工具正在跑（扩展端还没返回）
+  var updateBusySince = null; // 这一轮更新的起点（毫秒时间戳）：扩展端给了就用它的，没给就按本页第一次看到它在跑算
+  var updatePendingVersion = null; // 正在更新到的版本：进度那一行用
+  var updateTicker = null; // 更新进行中每秒重画一次「已用 N 秒」的计时器；一停下来就清掉
+  var updateBar = null; // 进度那一行前面的细条：整段更新期间用同一个元素，滑动动画才不会每秒从头来
+  var updateText = null; // 进度那一行的文字
+  var updateNoteTone = null; // 标题下那一行现在画的是哪种状态（null = 没画）：同一种状态只换文字
+  function calmUpdate() {
+    if (updateTicker !== null) { clearInterval(updateTicker); updateTicker = null; }
+    updateBusySince = null; updatePendingVersion = null;
+  }
+  function updateProgressText(version, since) {
+    var seconds = Math.max(0, Math.floor((Date.now() - since) / 1000));
+    return [t.updateProgress, version, "·", t.updateElapsed, seconds + " " + t.updateSeconds].filter(Boolean).join(" ") + t.updateTypical + t.updateKeepOpen;
+  }
   function renderUpdateTag(data) {
     var tag = $("updateTag");
     var note = $("updateNote");
     var pending = !data.updatedTo && data.updateTo && data.updateTo.version ? data.updateTo.version : null;
     var done = data.updatedTo && data.updatedTo.version ? data.updatedTo.version : null;
+    var busy = Boolean(data.updateBusy || updateClickBusy);
     if (!pending && !done) {
-      updateFailure = null;
-      tag.hidden = true; tag.replaceChildren();
-      note.hidden = true; note.replaceChildren();
+      updateFailure = null; calmUpdate(); updateNoteTone = null;
+      tag.hidden = true; tag.replaceChildren(); tag.disabled = false;
+      note.hidden = true; note.replaceChildren(); note.className = "";
       return;
     }
+    if (!busy) calmUpdate();
     var text, title, tone, reason = null;
+    // 标题下面那一行：{ tone: 样式类, role: 无障碍角色, text }；更新中的那行（progress）前面多一根细条
+    var line = null;
     if (done) {
       text = t.updatedTag + " " + done;
       title = t.updatedTip + (data.currentVersion ? " " + t.updateCurrent + " " + data.currentVersion : "");
       tone = "update";
-    } else if (data.updateBusy || updateClickBusy) {
+      tag.disabled = true;
+      line = { tone: "restart", role: "status", text: t.updatedTag + " " + done + t.updatedNote + (data.currentVersion ? t.updatedNoteOld + " " + data.currentVersion : "") + t.updatedEnd };
+    } else if (busy) {
+      // 起点以扩展端给的为准（中途打开面板也从真实起点算）；它还没返回起点的那几拍（刚点下去）先按本页点下去的时刻算
+      updateBusySince = Number(data.updateStartedAt) || updateBusySince || Date.now();
+      updatePendingVersion = pending;
       text = t.updating; title = t.updateRunTip; tone = "update";
+      tag.disabled = true;
+      line = { tone: "progress", role: "status", bar: true, text: updateProgressText(pending, updateBusySince) };
     } else if (updateFailure) {
       text = t.updateFailed; title = t.updateManual; tone = "bad";
+      tag.disabled = false;
       reason = updateFailure.detail ? t.updateReason + updateFailure.detail : null;
+      if (reason) line = { tone: "", role: "alert", text: reason };
     } else {
       text = t.updateRun + " " + pending;
       title = t.updateRunTip + " " + t.updateManual + (data.currentVersion ? " " + t.updateCurrent + " " + data.currentVersion : "");
       tone = "update";
+      tag.disabled = false;
     }
     tag.className = "chip " + tone;
     if (tag.textContent !== text) tag.replaceChildren(document.createTextNode(text));
     tag.title = title;
     tag.hidden = false;
-    if (reason) {
-      if (note.textContent !== reason) note.replaceChildren(document.createTextNode(reason));
-      note.hidden = false;
+    if (!line) {
+      note.hidden = true; note.replaceChildren(); note.className = ""; updateNoteTone = null;
     } else {
-      note.hidden = true; note.replaceChildren();
+      // 进度那一行每秒重画一次：只换文字，细条元素留在原处，滑动动画才不会每秒重新开始
+      if (updateNoteTone !== line.tone) {
+        updateNoteTone = line.tone;
+        if (line.bar) {
+          if (!updateBar) updateBar = document.createElement("i");
+          updateBar.className = "update-bar";
+          if (!updateText) updateText = document.createElement("span");
+          note.replaceChildren(updateBar, updateText);
+        } else {
+          note.replaceChildren(document.createTextNode(line.text));
+        }
+        note.className = line.tone;
+        note.setAttribute("role", line.role);
+      }
+      if (line.bar) updateText.textContent = line.text;
+      note.hidden = false;
+    }
+    // 更新进行中：每秒把「已用 N 秒」改一次；一停下来（成功、失败、数据里不再是在跑）上面就清掉
+    if (busy && updateTicker === null) {
+      updateTicker = setInterval(function () {
+        if (updateBusySince === null || !updateText) return;
+        updateText.textContent = updateProgressText(updatePendingVersion, updateBusySince);
+      }, 1000);
     }
   }
 
@@ -839,7 +1061,9 @@
       // 缺的是 AccessKey（阿里云百炼）时提示里说清楚要配的不是模型 Key；其它失败按错误码配一句能照着做的话
       var missingKey = String(result.source).split("@")[0] === "aliyun" ? t.noAccessKey : t.noKey;
       // 来源自己给了一句话的原因（如 magpie 读不出某个账号）：照它说的写
-      err.textContent = result.error === "no-key" ? missingKey : result.message ? t.failed + t.errColon + result.message : result.error ? lookupFailure(result.error) : t.failed;
+      // 来源自己给了一句话的原因（如 magpie 读不出某个账号）：照它说的写。网关的原因是英文的，认得的句子扩展端配了中文（messageZh）
+      var reason = (language === "zh" && result.messageZh) || result.message;
+      err.textContent = result.error === "no-key" ? missingKey : reason ? t.failed + t.errColon + reason : result.error ? lookupFailure(result.error) : t.failed;
       container.appendChild(err); return;
     }
     // 余额类来源（DeepSeek 等）没有额度窗口，画成一张「余额」卡片而不是空卡片
@@ -872,19 +1096,28 @@
       }
       return;
     }
-    // 积分存量（不会按周期重置的额度，如 WorkBuddy 的加量积分）：百分比没有意义——总量是把规则不同的池子加起来的——
-    // 不画圆环，大字写还剩多少积分，下面列各个池子。与余额卡片（DeepSeek、百炼）是同一种表现方式：这类来源要的就是数量。
+    // 积分账号（单位是积分、算得出数量：WorkBuddy、Trae……）：这类来源要的是数量，不是百分比——不画圆环。
+    // 扩展端给了结构化的合计（result.summary）时，照 magpie 的样子分块画（appendCredits）：每个池子一块（标签、「剩余 / 总量 积分 · 剩余 X%」、
+    // 进度条、次要行），两个池子并排、窄了上下排，总积分横跨整行。旧版扩展没有 summary：退回「大字写剩余数量 + 池子行」的画法。
     var windows = result.windows || [];
-    var stock = windows.filter(function (window) { return window.stock === true && Number.isFinite(window.remaining) && window.total > 0; });
-    if (stock.length && stock.length === windows.length) {
-      var money = document.createElement("div"); money.className = "money stock";
-      var amount = document.createElement("b"); amount.textContent = count(stock[0].remaining);
+    var counted = windows.filter(function (window) { return (window.stock === true || window.credits === true) && Number.isFinite(window.remaining) && window.total > 0; });
+    if (counted.length && counted.length === windows.length) {
+      var lead = counted.reduce(function (best, window) { return window.percentRemaining < best.percentRemaining ? window : best; }, counted[0]);
+      if (result.summary) {
+        appendCredits(container, result, lead.stock === true);
+        if (showFreshness) appendFreshness(container, result);
+        return;
+      }
+      var periodic = lead.stock !== true;
+      var level = !periodic ? "" : lead.percentRemaining <= 0.05 ? " empty" : lead.percentRemaining <= 0.2 ? " low" : "";
+      var money = document.createElement("div"); money.className = "money stock" + (periodic ? " periodic" : "") + level;
+      var amount = document.createElement("b"); amount.textContent = count(lead.remaining);
       // 数字长（上万、带小数）时缩小字号：账号格子只有一百多像素宽
       if (amount.textContent.length > 11) amount.className = "xlong"; else if (amount.textContent.length > 7) amount.className = "long";
       // 悬停看总数：格子窄，总数只放在提示里（各个池子的「剩余 / 总量」在下面几行里都有）
-      amount.title = t.creditsLeft + " " + count(stock[0].remaining) + " / " + count(stock[0].total) + " " + t.creditsUnit;
+      amount.title = t.creditsLeft + " " + count(lead.remaining) + " / " + count(lead.total) + " " + t.creditsUnit;
       var caption = document.createElement("span"); caption.className = "parts";
-      [t.creditsUnit, result.todayUsed && Number.isFinite(result.todayUsed.credits) ? t.usedToday + " " + count(result.todayUsed.credits) : ""].filter(Boolean).forEach(function (item, index) {
+      [t.creditsUnit, periodic && Number.isFinite(lead.resetAt) && lead.resetAt > Date.now() ? until(lead.resetAt) : "", result.todayUsed && Number.isFinite(result.todayUsed.credits) ? t.usedToday + " " + count(result.todayUsed.credits) : ""].filter(Boolean).forEach(function (item, index) {
         if (index) caption.appendChild(document.createTextNode(" · "));
         var piece = document.createElement("span"); piece.className = "part"; piece.textContent = item; caption.appendChild(piece);
       });
@@ -1035,12 +1268,15 @@
       var name = document.createElement("strong"); name.textContent = merged ? group.upstream.label : results[0].label || results[0].source;
       head.appendChild(name);
       var right = document.createElement("span"); right.className = "headRight";
+      // 单账号的卡片：套餐名（Free Plan、Credits……）写在标题右边
+      if (!merged && results[0].ok && results[0].plan) { var planName = document.createElement("span"); planName.className = "planname"; planName.textContent = results[0].plan; right.appendChild(planName); }
       // 并起来的卡片：「当前」「缓存值」标在卡里对应的账号旁，标题右边不重复
       if (card.classList.contains("current") && !merged) { var tag = document.createElement("span"); tag.className = "tag"; tag.textContent = t.current; right.appendChild(tag); }
       if (!merged && results[0].ok && results[0].stale) { var stale = document.createElement("span"); stale.className = "stale"; stale.textContent = t.cached; right.appendChild(stale); }
-      // GLM 席位：高峰时段（工作日 14–18 点，北京时间）按全价扣积分、其余时段 5 折，标题旁用一个短标签标出现在处于哪个时段（规则全文在悬停提示里；
-      // 是否高峰由扩展端算）。标签要短：卡片只有三百多像素宽，长了会把标题挤成两行
-      if (typeof data.glmPeak === "boolean" && results.some(function (item) { return String(item.source).split("@")[0] === "glm-plan"; })) {
+      // GLM 席位：高峰时段（工作日 14–18 点，北京时间）按全价扣积分、其余时段 5 折。标题旁用一个短标签标出现在处于哪个时段（是否高峰由扩展端算）——
+      // 标签要短，卡片只有三百多像素宽，长了会把标题挤成两行；时段的具体时间另起一行写在标题下面，不悬停也看得到
+      var glmSeat = typeof data.glmPeak === "boolean" && results.some(function (item) { return String(item.source).split("@")[0] === "glm-plan"; });
+      if (glmSeat) {
         var peak = document.createElement("span"); peak.className = "tag " + (data.glmPeak ? "peak" : "offpeak");
         peak.textContent = data.glmPeak ? t.peakTag : t.offPeakTag; peak.title = t.peakTip; right.appendChild(peak);
       }
@@ -1050,21 +1286,32 @@
       right.appendChild(hide);
       head.appendChild(right);
       card.appendChild(head);
+      if (glmSeat) {
+        var hours = document.createElement("div"); hours.className = "peakline " + (data.glmPeak ? "peak" : "offpeak");
+        hours.textContent = data.glmPeak ? t.peakLine : t.offPeakLine; card.appendChild(hours);
+      }
       if (merged) {
+        // 顶部先来一块「全部 N 个账号」的汇总（只有扩展端给了结构化合计的账号才计入）
+        appendGroupSummary(card, results.filter(function (result) { return result.ok && result.summary; }));
         var accounts = document.createElement("div"); accounts.className = "accounts";
         results.forEach(function (result) {
           var cell = document.createElement("div"); cell.className = "account";
           var who = document.createElement("div"); who.className = "who";
           who.appendChild(document.createTextNode(result.account || result.label || result.source));
+          // 套餐名（Free Plan、Credits……）照 magpie 写在账号旁边
+          if (result.plan) { var plan = document.createElement("span"); plan.className = "planname"; plan.textContent = result.plan; who.appendChild(plan); }
           if (isCurrent(result)) { var mine = document.createElement("span"); mine.className = "tag"; mine.textContent = t.current; who.appendChild(mine); }
           if (result.ok && result.stale) { var old = document.createElement("span"); old.className = "stale"; old.textContent = t.cached; who.appendChild(old); }
+          // 同一个上游有多个账号时，网关最近经哪个账号回答过请求是有用的信息（它自己会换账号）：账号名后面写一句「N 分钟前用过」
+          var served = result.lastServedAt ? servedText(result.lastServedAt) : "";
+          if (served) { var used = document.createElement("span"); used.className = "served"; used.textContent = served; who.appendChild(used); }
           cell.appendChild(who);
           appendBody(cell, result, false);
           accounts.appendChild(cell);
         });
         card.appendChild(accounts);
-        // 同一张卡片里的账号是网关同一次读回来的：读数的时间只写一次
-        appendFreshness(card, results[0]);
+        // 同一张卡片里的账号是网关同一次读回来的：读数的时间只写一次。当前账号那格可能是失败结果、没有读数时间，取第一个有的
+        appendFreshness(card, results.filter(function (result) { return result && result.readAt != null; })[0] ?? results[0]);
       } else {
         appendBody(card, results[0]);
       }

@@ -76,6 +76,7 @@ async function setup(t, { version = "4.2.1", locale = "zh-CN", visible = ["sess-
 
   const updates = new Map();
   const warnings = [];
+  const infos = [];
   const commands = new Map();
   const views = new Map();
   const opened = [];
@@ -87,7 +88,7 @@ async function setup(t, { version = "4.2.1", locale = "zh-CN", visible = ["sess-
   const values = { dataRoot, ...settings };
   const ctx = {
     extension: { id: "zcode-usage-meter", version: extensionVersion, path: extensionPath ?? join(root, "plugin"), dataPath },
-    log: { info() {}, warn: (message) => warnings.push(String(message)), error: (message) => warnings.push(String(message)) },
+    log: { info: (message) => infos.push(String(message)), warn: (message) => warnings.push(String(message)), error: (message) => warnings.push(String(message)) },
     env: { onDidChange(listener) { handlers.locale = listener; listener({ locale }); } },
     settings: {
       get: async () => ({ values }),
@@ -121,14 +122,18 @@ async function setup(t, { version = "4.2.1", locale = "zh-CN", visible = ["sess-
     commands: { register(id, run) { commands.set(id, run); } },
     views: { register(id, view) { views.set(id, view); }, open: async (id, scope) => { opened.push({ id, scope }); } },
   };
-  await activate(ctx, activateOptions);
+  // 测试不联网：证书校验失败后的第二条路默认关着（系统里读不到根证书），用例需要时自己通过 activateOptions 传入
+  await activate(ctx, { systemCa: () => null, getWithCa: async () => { throw new TypeError("fetch failed", { cause: Object.assign(new Error("refused"), { code: "ECONNREFUSED" }) }); }, ...activateOptions });
   const last = (key) => updates.get(key)?.at(-1);
   // 等后台的刷新（设置变化后的重新配置、定时器触发的那一轮）跑完
   const settle = async () => { for (let i = 0; i < 6; i++) await new Promise((resolve) => setImmediate(resolve)); };
+  // activate() 一注册完就返回（宿主给它 10 秒上限，首屏恢复放到了后台），所以这里要等后台的启动链跑完再用例才开始
+  await settle();
+  await settle();
   // 等启动后那次「检查更新」跑完（它用的是真的 setTimeout）
   const settleUpdate = async () => { for (let i = 0; i < 4; i++) { await new Promise((resolve) => setTimeout(resolve, 5)); await settle(); } };
   return {
-    ctx, updates, warnings, commands, views, opened, settingsUpdates, contexts, contextInputs, modelCalls, handlers, values, calls, intervals, last, settle, settleUpdate,
+    ctx, updates, warnings, infos, commands, views, opened, settingsUpdates, contexts, contextInputs, modelCalls, handlers, values, calls, intervals, last, settle, settleUpdate,
     generate: (sessionId, phase, rate, extra = {}) => handlers.generate({
       sessionId, workspace: "ws", requestId: extra.requestId ?? "req-1", model: extra.model ?? { providerId: "deepseek", modelId: "deepseek-chat" },
       phase, outputTokensPerSecond: rate, ...extra,
@@ -176,6 +181,53 @@ test("older ZCode versions never touch the slot", async (t) => {
   assert.equal(h.updates.size, 0);
   assert.equal(h.warnings.length, 1);
   assert.match(h.warnings[0], /3\.18\.2/);
+});
+
+test("activation returns within the host's 10 s budget even when every host call and every network request hangs", async (t) => {
+  // 2026-12-31 实测：ZCode 启动时宿主正忙（自己的 RPC 有的要 5 秒）+ 网络不通（额度请求 10 秒超时），
+  // 旧版 activate() 把首屏恢复（宿主 RPC + 额度请求）串在返回之前，10 秒没返回，宿主记
+  // 「activate() did not finish within 10s」并把扩展停掉——底栏胶囊整个消失，直到下次重启。
+  // 现在：注册完就返回；首屏恢复在后台跑，挂住也只是晚点出现。
+  const root = mkdtempSync(join(tmpdir(), "usage-hub-slow-"));
+  mkdirSync(join(root, "app.asar"));
+  writeFileSync(join(root, "app.asar", "package.json"), JSON.stringify({ version: "4.2.4" }));
+  const previous = { resourcesPath: process.resourcesPath, db: process.env.ZCODE_USAGE_DB, fetch: globalThis.fetch };
+  Object.defineProperty(process, "resourcesPath", { value: root, configurable: true });
+  process.env.ZCODE_USAGE_DB = join(root, "missing", "db.sqlite");
+  // 「挂住」= 很久才返回。真机上宿主的调用有的要 5 秒、额度请求 10 秒超时；这里取 1.5 秒：比读界面语言的上限（1 秒）长，
+  // 足以证明 activate() 没有等它，又不会把整套测试拖慢
+  const hang = () => new Promise((resolve) => setTimeout(() => resolve(undefined), 1_500));
+  globalThis.fetch = hang;
+  t.after(() => {
+    Object.defineProperty(process, "resourcesPath", { value: previous.resourcesPath, configurable: true });
+    if (previous.db == null) delete process.env.ZCODE_USAGE_DB; else process.env.ZCODE_USAGE_DB = previous.db;
+    globalThis.fetch = previous.fetch;
+    rmSync(root, { recursive: true, force: true });
+  });
+  const registered = { views: false, commands: false, slot: 0 };
+  const ctx = {
+    extension: { id: "zcode-usage-meter", version: "1.3.1", path: join(root, "plugin"), dataPath: join(root, "data") },
+    log: { info() {}, warn() {}, error() {} },
+    env: { get: hang, onDidChange() {} },
+    settings: { get: hang, update: hang, onDidChange() {} },
+    workbench: { visibleSessions: hang, onDidChange() {} },
+    context: { get: hang },
+    models: { onDidGenerate() {}, onDidSelect() {}, list: hang },
+    slots: { update(id, patch) { registered.slot++; } },
+    views: { register(id, view) { registered.views = view.tools && typeof view.tools.quota?.run === "function"; }, open: async () => {} },
+    commands: { register(id, run) { registered.commands = typeof run === "function"; } },
+  };
+  const started = Date.now();
+  await activate(ctx, { systemCa: () => null, getWithCa: hang, firstUpdateCheckMs: 60_000 });
+  const elapsed = Date.now() - started;
+  // 唯一还等的宿主调用是读界面语言（最多 1 秒）；其余全部不等
+  assert.ok(elapsed < 2_000, `activate() took ${elapsed} ms`);
+  // 注册在返回前全部完成；胶囊的占位由后台的首屏恢复去写（这里宿主的 settings.get 还挂着，所以还没写）
+  assert.deepEqual([registered.views, registered.commands], [true, true]);
+  assert.equal(registered.slot, 0);
+  // 后台链在宿主的调用陆续回来后把胶囊补上（settings.get 1.5 秒后才回；等它）
+  await new Promise((resolve) => setTimeout(resolve, 1_800));
+  assert.ok(registered.slot > 0, "the background startup never wrote the slot");
 });
 
 test("activation writes an app placeholder and restores each visible session from the database", async (t) => {
@@ -492,21 +544,31 @@ test("a session routed through magpie shows the upstream account's credits and n
       { name: "Total credits", used: 40, remaining: 60, resetsAt: at(now + 6 * 86_400_000), amount: 1320, limit: 3300, unit: "credits" },
     ] },
     { provider: "trae-cn", name: "Trae CN", plan: "Credits", user: "T", windows: [{ name: "Credits", used: 52.78, remaining: 47.22, resetsAt: at(now + 2 * 3_600_000 + 10 * 60_000), amount: 1161.21, limit: 2200, unit: "credits" }] },
+    // 读不出的账号：网关给一句英文原因
+    { provider: "zcode", name: "ZCode", user: "ZCode", windows: [], error: "this account has no GLM Coding Plan" },
   ] });
   const respond = (url) => (url.includes("/v1/magpie/quotas") ? gateway() : null);
   const h = await setup(t, { fx: seededDb(), config, respond, context: { "sess-a": { providerId: "magpie", modelId: "workbuddy/glm-5.3" } }, models: [{ providerId: "magpie", modelId: "workbuddy/glm-5.3" }] });
-  assert.equal(h.last("sess-a").text, "🔴总积分 3%");
-  assert.equal(h.last("sess-a").tooltip, "总积分 剩余3%\n↻ 重置 总积分 6d 15h 后\n\n点击打开用量面板 →");
+  // 账号 A 只有一个按周期重置的积分窗口：积分账号以数量为主（3,300 − 3,201 = 99），剩到 5% 以下带红点
+  assert.equal(h.last("sess-a").text, "🔴99 积分");
+  assert.equal(h.last("sess-a").tooltip, "总积分 99 / 3,300 积分 · 剩余 3% · 6d 15h 后重置\n↻ 重置 总积分 6d 15h 后\n\n点击打开用量面板 →");
   const quota = await h.tools().quota.run({}, { view: { sessionId: "sess-a" } });
   assert.deepEqual([quota.currentSource, quota.currentSourceId, quota.switchTo, quota.unlisted], ["magpie", quota.results[0].source, null, []]);
-  assert.deepEqual(quota.results.map((result) => [result.label, result.ok]), [["WorkBuddy · A", true], ["WorkBuddy · B", true], ["Trae CN · T", true]]);
+  assert.deepEqual(quota.results.map((result) => [result.label, result.ok]), [["WorkBuddy · A", true], ["WorkBuddy · B", true], ["Trae CN · T", true], ["ZCode · ZCode", false]]);
   assert.equal((await h.tools().snapshot.run({}, { view: { sessionId: "sess-a" } })).seat, "WorkBuddy · A");
   assertLimits(h);
-  // 换成 Trae 的模型：胶囊跟着换成 Trae 账号的积分
+  // 换成 Trae 的模型：胶囊跟着换成 Trae 账号的积分（2,200 − 1,161.21），绿点；面板标「当前」的也是 Trae 那个账号（与胶囊同一个算法）
   h.contexts["sess-a"] = { providerId: "magpie", modelId: "trae-cn/deepseek-v4.1-flash" };
   await h.switchTo(["sess-a"]);
-  assert.equal(h.last("sess-a").text, "🟢积分 47%");
-  assert.match(h.last("sess-a").tooltip, /^积分 剩余47%\n↻ 重置 积分 2h\d+m 后\n\n点击打开用量面板 →$/);
+  assert.equal(h.last("sess-a").text, "🟢1,038.79 积分");
+  // 悬停卡片里两处时长写法略有差别：说明那句来自 provider（「2h 10m」），「↻ 重置」那一行来自 format.mjs（「2h10m」）
+  assert.match(h.last("sess-a").tooltip, /^积分 1,038\.79 \/ 2,200 积分 · 剩余 47\.2% · 2h 10m 后重置\n↻ 重置 积分 2h10m 后\n\n点击打开用量面板 →$/);
+  assertLimits(h);
+  const trae = await h.tools().quota.run({}, { view: { sessionId: "sess-a" } });
+  assert.equal(trae.currentSourceId, trae.results.find((result) => result.label === "Trae CN · T").source);
+  // 读不出的账号：网关那句英文原样带着，另配了中文；中文界面的悬停卡片用中文
+  const zcode = trae.results.find((result) => result.label === "ZCode · ZCode");
+  assert.deepEqual([zcode.message, zcode.messageZh], ["this account has no GLM Coding Plan", "这个账号没有 GLM Coding Plan"]);
 });
 
 test("a WorkBuddy account whose credits do not reset shows the credits left in the chip, not a percentage", async (t) => {
@@ -528,7 +590,7 @@ test("a WorkBuddy account whose credits do not reset shows the credits left in t
   const h = await setup(t, { fx: seededDb(), config, respond, context: { "sess-a": { providerId: "magpie", modelId: "workbuddy/glm-5.3" } }, models: [{ providerId: "magpie", modelId: "workbuddy/glm-5.3" }] });
   // 剩余 =（500 − 500）+（3,300 − 3,191）= 109 积分（合计 500 + 3,300 = 3,800）
   assert.equal(h.last("sess-a").text, "109 积分");
-  assert.match(h.last("sess-a").tooltip, /^总积分 剩余 109 \/ 3,800 积分（基础积分 0 \/ 500 · \S+ 后重置 · 加量积分 109 \/ 3,300 · 不重置）\n\n点击打开用量面板 →$/);
+  assert.match(h.last("sess-a").tooltip, /^总积分 109 \/ 3,800 积分 · 剩余 2\.9%（积分 0 \/ 500 积分 · 剩余 0% · \S+ 后重置 · 额外积分 109 \/ 3,300 积分 · 剩余 3\.3% · 不重置）\n\n点击打开用量面板 →$/);
   assertLimits(h);
 });
 
@@ -670,9 +732,10 @@ test("with no newer version, or offline, the plugin behaves exactly as before", 
   assert.equal(offline.warnings.filter((message) => /could not check for updates/.test(message)).length, 1);
 });
 
-test("the certificate error a re-signing proxy causes is named in the log, not swallowed", async (t) => {
+test("the certificate error a re-signing proxy causes is named in the log when nothing can be done about it, not swallowed", async (t) => {
   // 一种真实网络环境（2026-12-24 实测）：本机代理重签 GitHub 的证书，ZCode 运行时里 fetch 报
-  // UNABLE_TO_VERIFY_LEAF_SIGNATURE。这时功能用不了，但必须能在日志里看出来。
+  // UNABLE_TO_VERIFY_LEAF_SIGNATURE。运行时读不到系统信任的根证书时（太老的 Node）第二条路也走不了：
+  // 这时功能用不了，但必须能在日志里看出来（这个用例的 harness 默认 systemCa 返回 null）。
   const install = fakeInstall(t);
   const h = await setup(t, {
     fx: seededDb(), extensionPath: install.path,
@@ -685,6 +748,27 @@ test("the certificate error a re-signing proxy causes is named in the log, not s
   assert.match(h.last("sess-a").tooltip, /^余额 ¥0\.61/);
   const line = h.warnings.find((message) => /could not check for updates/.test(message));
   assert.match(line ?? "", /UNABLE_TO_VERIFY_LEAF_SIGNATURE/, h.warnings.join("\n"));
+});
+
+test("behind a re-signing proxy the manifest is fetched again with the operating system's roots, and the update is reported", async (t) => {
+  // ZCode 的扩展宿主里就是这样（2026-12-31 实测）：默认信任库校验不过，把系统信任的根证书挂到这一次请求上就能过。
+  const install = fakeInstall(t);
+  const ca = ["-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----"];
+  const retried = [];
+  const h = await setup(t, {
+    fx: seededDb(), extensionPath: install.path,
+    activateOptions: { home: install.home, firstUpdateCheckMs: 0,
+      fetch: async () => { throw new TypeError("fetch failed", { cause: Object.assign(new Error("unable to verify the first certificate"), { code: "UNABLE_TO_VERIFY_LEAF_SIGNATURE" }) }); },
+      systemCa: () => ca,
+      getWithCa: async (url, options) => { retried.push([url, options.ca]); return new Response(JSON.stringify(publishedManifest("1.2.0"))); },
+    },
+  });
+  await h.settleUpdate();
+  assert.deepEqual(retried, [["https://raw.githubusercontent.com/hungry-tacoo/zcode-usage-meter/main/marketplace.json", ca]]);
+  assert.equal((await h.tools().quota.run({}, { view: { sessionId: "sess-a" } })).updateTo?.version, "1.2.0");
+  assert.equal(h.warnings.filter((message) => /could not check for updates/.test(message)).length, 0, h.warnings.join("\n"));
+  // 查成了也留一条日志（每次真正的请求只记一次），不然「查成了没有新版本」和「根本没查」在日志里分不出来
+  assert.deepEqual(h.infos.filter((message) => /update check ok/.test(message)), ["Usage & Quota: update check ok (published 1.2.0, installed 1.1.0)"]);
 });
 
 test("a local checkout or someone else's fork never asks GitHub about updates", async (t) => {
@@ -725,23 +809,34 @@ test("the dashboard's update button installs the new version through ZCode's own
   let manifestCalls = 0;
   const runs = [];
   let outcome = { ok: true, version: "1.2.0", previousVersion: "1.1.0", changed: true };
+  // 更新命令的闸门：放开之前 run() 不返回（模拟命令还在跑）
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
   const h = await setup(t, {
     fx: seededDb(), extensionPath: install.path,
     activateOptions: { home: install.home, firstUpdateCheckMs: 0, fetch: async () => { manifestCalls++; return published("1.2.0")(); },
-      selfUpdater: { run: async () => { runs.push(1); return outcome; } } },
+      selfUpdater: { run: async () => { runs.push(1); await gate; return outcome; } } },
   });
   await h.settleUpdate();
   // 没点按钮之前：更新命令一次都没跑
   assert.equal(runs.length, 0);
   assert.equal((await h.tools().quota.run({}, { view: { sessionId: "sess-a" } })).updateTo.version, "1.2.0");
-  // 点了按钮：跑一次；结果带上「需要重启」
-  const result = await h.tools().update.run({}, { view: { sessionId: "sess-a" } });
+  assert.deepEqual((({ updateBusy, updateStartedAt }) => [updateBusy, updateStartedAt])(await h.tools().quota.run({}, { view: { sessionId: "sess-a" } })), [false, null]);
+  // 点了按钮：跑一次；跑的过程中面板数据写明「在跑」和起点（面板据此显示已用秒数）。第一次跑卡在闸门上，好在中途查看
+  const running = h.tools().update.run({}, { view: { sessionId: "sess-a" } });
+  await h.settle();
+  const during = await h.tools().quota.run({}, { view: { sessionId: "sess-a" } });
+  assert.deepEqual([during.updateTo, during.updatedTo, during.updateBusy, typeof during.updateStartedAt], [{ version: "1.2.0" }, null, true, "number"]);
+  // 正在跑时再点：不重复跑
+  assert.deepEqual(await h.tools().update.run({}, { view: { sessionId: "sess-a" } }), { ok: false, error: "busy" });
+  release();
+  const result = await running;
   await h.settle();
   assert.deepEqual([result.ok, result.version, result.restartNeeded], [true, "1.2.0", true]);
   assert.equal(runs.length, 1);
   // 之后：面板数据与悬停卡片改成「已更新，重启生效」，胶囊也换成这句；不再催更新
   const quota = await h.tools().quota.run({}, { view: { sessionId: "sess-a" } });
-  assert.deepEqual([quota.updateTo, quota.updatedTo, quota.updateBusy], [null, { version: "1.2.0" }, false]);
+  assert.deepEqual([quota.updateTo, quota.updatedTo, quota.updateBusy, quota.updateStartedAt], [null, { version: "1.2.0" }, false, null]);
   assert.equal(h.last("sess-a").tooltip, "余额 ¥0.61（充值 ¥0.61 · 赠送 ¥0.00）\n↑ 已更新到 1.2.0：重启 ZCode 后生效\n\n点击打开用量面板 →");
   assert.equal(h.last("sess-a").text, "已更新 重启生效");
   // 运行的还是旧版本号，再检查一次只会又报同一个版本：更新过之后不再检查

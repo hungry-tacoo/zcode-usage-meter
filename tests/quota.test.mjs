@@ -564,3 +564,45 @@ test("a gateway that is down from the start yields one failed card with its own 
   const [one, two] = await Promise.all([both.service.refresh(["magpie"]), both.service.refresh(["magpie"])]);
   assert.deepEqual([both.calls.length, one.length, two.length], [1, 4, 4]);
 });
+
+test("the current account is the one the gateway served most recently, whatever the order; a settings change or key reload never makes gateway cards vanish", async () => {
+  const h = harness();
+  h.service.configure({ values: {}, rules: magpieRule("caller") });
+  // 网关把 B 排在前面，但 A 才是最近用过的（解析后 lastServedAt 是毫秒时间戳）：同一个上游的多个账号里取最近用过的那个
+  h.respond("magpie", json({ object: "list", data: [magpieList().data[1], magpieList().data[0]] }));
+  await h.service.refresh(["magpie"]);
+  assert.equal(h.service.current("magpie", { modelId: "workbuddy/glm-5.3" }).label, "WorkBuddy · A");
+  assert.equal(h.service.current("magpie").label, "WorkBuddy · A");
+  // 改设置（或重新读取 Key）会重新配置实例表、把账号视图清掉：视图要立刻从缓存的那份响应里重建，卡片和胶囊不能等到缓存过期才回来
+  h.service.configure({ values: { lowBalance: 3 }, rules: magpieRule("caller") });
+  const again = await h.service.refresh(["magpie"]);
+  assert.deepEqual([h.calls.length, again.length], [1, 2]);
+  assert.deepEqual(h.service.all().map((result) => result.label), ["WorkBuddy · B", "WorkBuddy · A"]);
+  assert.equal(h.service.current("magpie", { modelId: "workbuddy/glm-5.3" }).label, "WorkBuddy · A");
+  // 缓存过期后网关连不上：卡片留着旧值并标「缓存值」，而不是消失
+  h.advance(61_000);
+  h.respond("magpie", gatewayDown);
+  const stale = await h.service.refresh(["magpie"]);
+  assert.deepEqual([h.calls.length > 1, stale.map((result) => [result.ok, result.stale])], [true, [[true, true], [true, true]]]);
+  assert.equal(h.service.all().length, 2);
+});
+
+test("a second gateway rule of the same source is its own seed: both gateways are queried and all of their accounts get cards", async () => {
+  const calls = [];
+  const fetch = async (url) => {
+    calls.push(url);
+    const data = new URL(url).port === "3425" ? magpieList().data.slice(0, 1) : magpieList().data.slice(1, 2);
+    return new Response(JSON.stringify({ object: "list", data }), { status: 200 });
+  };
+  const service = createQuotaService({ fetch, now: () => 1_000_000, timeoutMs: 500 });
+  service.configure({ values: {}, rules: new Map([
+    ["magpie", { providerId: "magpie", templateId: null, providerName: "magpie", apiKey: "", keyState: "none", baseUrl: "http://127.0.0.1:3425" }],
+    ["magpie-alt", { providerId: "magpie-alt", templateId: "magpie", providerName: "magpie-alt", apiKey: "", keyState: "none", baseUrl: "http://127.0.0.1:3426" }],
+  ]) });
+  const results = await service.refresh(service.withKeys());
+  assert.deepEqual(calls.map((url) => new URL(url).port).sort(), ["3425", "3426"]);
+  assert.deepEqual(results.map((result) => result.label), ["WorkBuddy · A", "WorkBuddy · B"]);
+  // 两个种子的缓存各记各的：再刷新一次（缓存未过期）不发请求
+  await service.refresh(service.withKeys());
+  assert.equal(calls.length, 2);
+});

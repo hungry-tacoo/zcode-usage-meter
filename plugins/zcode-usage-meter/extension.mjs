@@ -57,17 +57,28 @@ function fileStorage(file) {
   };
 }
 
-async function currentLocale(ctx) {
+// 读界面语言。它是一次宿主 RPC，而宿主启动时正忙：最多等 1 秒，等不到就先用系统语言，语言变了 onDidChange 会再切换。
+async function currentLocale(ctx, { timeoutMs = 1_000 } = {}) {
   try {
-    return (await ctx.env?.get?.())?.locale ?? null;
+    return (await withTimeout(Promise.resolve().then(() => ctx.env?.get?.()), timeoutMs, null))?.locale ?? null;
   } catch {
     return null;
   }
 }
 
+// 给一个 Promise 加上限：超时就回 fallback（不抛、不取消底层调用，它晚点回来也无人接）。
+function withTimeout(promise, ms, fallback) {
+  return new Promise((resolve) => {
+    let done = false;
+    const timer = setTimeout(() => { if (!done) { done = true; resolve(fallback); } }, ms);
+    timer.unref?.();
+    promise.then((value) => { if (!done) { done = true; clearTimeout(timer); resolve(value); } }, () => { if (!done) { done = true; clearTimeout(timer); resolve(fallback); } });
+  });
+}
+
 // options 只给测试用：{ home, fetch, firstUpdateCheckMs, selfUpdater, now }。宿主只传 ctx，不传 options。
 // firstUpdateCheckMs 默认 5 秒：启动最忙的那一下过去就查，不用让用户等。
-export async function activate(ctx, { home, fetch: fetchImpl = globalThis.fetch, firstUpdateCheckMs = 5_000, selfUpdater: selfUpdaterImpl, now = Date.now } = {}) {
+export async function activate(ctx, { home, fetch: fetchImpl = globalThis.fetch, getWithCa, systemCa, firstUpdateCheckMs = 5_000, selfUpdater: selfUpdaterImpl, now = Date.now } = {}) {
   // 扩展 API 1.4.0（含槽位）从 ZCode 3.18.2 起可用；更早的版本没有这些接口。
   let version;
   try {
@@ -178,13 +189,16 @@ export async function activate(ctx, { home, fetch: fetchImpl = globalThis.fetch,
   // 6 小时一次，没网或查不到就安静跳过。启动后过一会儿才查第一次（不拖慢启动，也不在启动最忙的时候抢网络）；
   // 之后每轮刷新额度时顺带调用（内部限频）。设置 checkForUpdates（默认开）关掉后完全不发这个请求。
   // 检查本身只读；安装只在用户点了面板按钮时发生，走 ZCode 自带的更新命令（self-update.mjs）。
-  const updateChecker = createUpdateChecker({ rootPath: ctx.extension?.path, currentVersion: ctx.extension?.version, fetch: fetchImpl, home });
+  // 证书校验失败时的第二条路（系统信任的根证书）：与 fetch 一样可注入，测试里不联网
+  const updateChecker = createUpdateChecker({ rootPath: ctx.extension?.path, currentVersion: ctx.extension?.version, fetch: fetchImpl, ...(getWithCa ? { getWithCa } : {}), ...(systemCa ? { systemCa } : {}), home });
   let updateAvailable = null; // { version }：有新版本时非空
   let updateStarted = false; // 首次检查是否已经到点：到点之前刷新额度不触发检查
   let updateInFlight = null; // 进行中的检查：并发调用共用同一次，不各查各的
   let updatedTo = null; // { version }：本次运行里点过面板的「更新」并成功；重启前一直提示重启，也不再检查更新
   let updateRunning = false; // 面板的「更新」正在跑
+  let updateStartedAt = null; // 这一轮更新开始的时间（毫秒时间戳）：面板据此写「已用 N 秒」，更新中途才打开面板也从真实起点算
   const updateErrorsLogged = new Set(); // 已经写进日志的失败原因（每种只写一次）
+  let updateLoggedAt = null; // 已经写过「查成了」日志的那一次检查的时间
   const updateChecksEnabled = () => values.checkForUpdates !== false; // 没设过 = 开
   // 胶囊上短暂换成一句话（发现新版本 / 更新完成），一分钟后恢复额度：不悬停、不开面板也能注意到。
   // 每次运行里同一个版本只这样提示一次；有「建议换席位」时胶囊优先显示它。
@@ -218,6 +232,10 @@ export async function activate(ctx, { home, fetch: fetchImpl = globalThis.fetch,
           updateErrorsLogged.add(updateChecker.lastError);
           ctx.log.warn(`Usage & Quota: could not check for updates (${updateChecker.lastError}); update reminders stay off until a check succeeds`);
         }
+      } else if (updateChecker.checkedAt && updateChecker.checkedAt !== updateLoggedAt) {
+        // 查成了也记一条：只发警告的话，「查成了没有新版本」和「根本没查」在日志里长得一样（2026-12-31 排查时就分不出来）
+        updateLoggedAt = updateChecker.checkedAt;
+        ctx.log.info(`Usage & Quota: update check ok (published ${updateChecker.published ?? "unknown"}, installed ${ctx.extension?.version ?? "unknown"})`);
       }
       if (updateAvailable) {
         if (updateAvailable.version !== announcedVersion) {
@@ -254,7 +272,7 @@ export async function activate(ctx, { home, fetch: fetchImpl = globalThis.fetch,
   // 当前席位快用完时，建议换到同一来源下另一个额度充足、且能跑当前模型的席位；没有这样的席位返回 null。
   function switchSuggestion(state) {
     if (!state?.providerId) return null;
-    const current = quota.current(state.providerId);
+    const current = quota.current(state.providerId, { modelId: state.modelId });
     if (!current?.ok) return null;
     return seatToSwitchTo({ current, siblings: quota.siblingsOf(current.source), modelId: state.modelId, models });
   }
@@ -280,8 +298,8 @@ export async function activate(ctx, { home, fetch: fetchImpl = globalThis.fetch,
         // 凭证成对的来源（阿里云的 AccessKey）缺的不是模型 Key：提示里说清楚要配的是 AccessKey
         return provider.credentialKeys ? note.noAccessKey(provider.label) : note.noKey(provider.label);
       }
-      // 来源自己给了一句话的（如 magpie 读不出某个账号的原因）：照它说的写
-      if (result.message) return `${result.label ?? provider.label} ${copy.failed}${copy.errColon}${result.message}`;
+      // 来源自己给了一句话的（如 magpie 读不出某个账号的原因）：照它说的写。网关的原因是英文的，配了中文的（messageZh）中文界面用中文
+      if (result.message) return `${result.label ?? provider.label} ${copy.failed}${copy.errColon}${(copy.lang === "zh" && result.messageZh) || result.message}`;
       return `${provider.label} ${failureText(result.error, copy)}`;
     }
     return null;
@@ -389,8 +407,15 @@ export async function activate(ctx, { home, fetch: fetchImpl = globalThis.fetch,
     await refreshQuota();
   }
 
-  await configure();
-  show(null);
+  // 首屏恢复放后台，activate() 不等它：宿主给 activate() 的时限是 10 秒，超了就把扩展停掉、不再重试。
+  // 这条链里有宿主的 RPC（可见会话、会话上下文、模型列表）和额度来源的网络请求（每个 10 秒超时），
+  // 宿主启动时自己忙、或者网络不通，都会把它拖过 10 秒——2026-12-31 实测：断网 + 启动，激活失败，
+  // 底栏的胶囊整个消失，直到下次重启。后台任务失败只记日志。
+  void guarded("startup", (async () => {
+    await configure();
+    show(null);
+    await restoreVisible(await ctx.workbench.visibleSessions());
+  })());
   ctx.env?.onDidChange?.(({ locale }) => {
     const next = pickCopy(locale);
     if (next === copy) return;
@@ -448,7 +473,8 @@ export async function activate(ctx, { home, fetch: fetchImpl = globalThis.fetch,
             model: state?.modelId ?? null,
             live: state?.live ?? null,
             snapshot: sessionId ? await readSessionSnapshot(dbPath, sessionId) : null,
-            quota: state?.providerId ? quota.current(state.providerId) ?? null : null,
+            // 当前会话所在席位的额度（多账号来源按会话模型的前缀挑账号，与胶囊用的是同一个）
+            quota: state?.providerId ? quota.current(state.providerId, { modelId: state.modelId }) ?? null : null,
           };
         },
       },
@@ -457,7 +483,8 @@ export async function activate(ctx, { home, fetch: fetchImpl = globalThis.fetch,
           await refreshQuota();
           const state = sessions.get(view?.sessionId);
           const provider = state?.providerId ? quota.sourceFor(state.providerId) : null;
-          const current = provider ? quota.current(state.providerId) : null;
+          // 与胶囊同一个算法：多账号来源按会话模型的前缀挑账号，面板据此标「当前」
+          const current = provider ? quota.current(state.providerId, { modelId: state.modelId }) : null;
           return {
             // 余额类结果带上提醒级别（empty / low / null），面板据此给余额上色
             results: quota.all().map((item) => (item?.ok && item.kind === "balance" ? { ...item, level: balanceLevel(balanceAmount(item), lowBalanceLine()) } : item)),
@@ -474,6 +501,7 @@ export async function activate(ctx, { home, fetch: fetchImpl = globalThis.fetch,
             updateTo: updateAvailable,
             updatedTo,
             updateBusy: updateRunning,
+            updateStartedAt: updateRunning ? updateStartedAt : null,
             currentVersion: ctx.extension?.version ?? null,
             // 来源诊断：配置过、但没有卡片的 provider 及原因；当前会话正在用的那个标出来
             unlisted: unlistedProviders(providerRules, quota, { current: state?.providerId ?? null }),
@@ -500,6 +528,7 @@ export async function activate(ctx, { home, fetch: fetchImpl = globalThis.fetch,
           // 与检查更新同一道闸：只对本项目 GitHub 市场安装的用户开放
           if (!isPublishedInstall(ctx.extension?.path, { home })) return { ok: false, error: "not-published" };
           updateRunning = true;
+          updateStartedAt = now();
           try {
             const result = await selfUpdater.run();
             ctx.log.info(`Usage & Quota: update ${result.ok ? `installed ${result.version}` : `failed (${result.error})`}`);
@@ -551,6 +580,5 @@ export async function activate(ctx, { home, fetch: fetchImpl = globalThis.fetch,
         : "app";
     return ctx.views.open(VIEW_ID, target);
   });
-
-  await restoreVisible(await ctx.workbench.visibleSessions());
+  // 这里就返回：首屏恢复在上面已经放到后台（见「首屏恢复放后台」）。
 }

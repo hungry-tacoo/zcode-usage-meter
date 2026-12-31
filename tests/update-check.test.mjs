@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { CHECK_INTERVAL_MS, PUBLISHED_AS, compareVersions, createUpdateChecker, isPublishedInstall, marketplaceNameOf, publishedVersionOf } from "../plugins/zcode-usage-meter/scripts/update-check.mjs";
+import { CHECK_INTERVAL_MS, PUBLISHED_AS, compareVersions, createUpdateChecker, getWithCertificates, isPublishedInstall, isTlsError, marketplaceNameOf, publishedVersionOf, systemCertificates } from "../plugins/zcode-usage-meter/scripts/update-check.mjs";
 
 const githubMarket = (home, repo = PUBLISHED_AS) => {
   mkdirSync(join(home, ".zcode", "cli", "plugins"), { recursive: true });
@@ -134,6 +134,81 @@ test("offline, timeouts and a broken manifest are skipped quietly", async (t) =>
     const h = harness({ rootPath: installedAt(home), home, reply });
     assert.deepEqual(await createUpdateChecker(h.options).check(), null, "must not throw or report");
   }
+});
+
+// ZCode 的扩展宿主进程里（2026-12-31 实测）：运行时只信 Node 自带的根证书，本机代理重签了 GitHub 的证书，
+// fetch 报 UNABLE_TO_VERIFY_LEAF_SIGNATURE，NODE_USE_SYSTEM_CA=1 在那里也不生效。
+const tlsFailure = () => { throw new TypeError("fetch failed", { cause: Object.assign(new Error("unable to verify the first certificate"), { code: "UNABLE_TO_VERIFY_LEAF_SIGNATURE" }) }); };
+const refused = () => { throw new TypeError("fetch failed", { cause: Object.assign(new Error("refused"), { code: "ECONNREFUSED" }) }); };
+
+test("when the runtime's own roots reject the certificate, the request is retried once with the operating system's trusted roots", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "usage-upd-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  githubMarket(home);
+  const rootPath = installedAt(home);
+  const ca = ["-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----"];
+  const retry = [];
+  const getWithCa = async (url, options) => { retry.push({ url, ca: options.ca, timeoutMs: options.timeoutMs }); return new Response(JSON.stringify(manifestWith("1.2.0")), { status: 200 }); };
+  const h = harness({ rootPath, home, reply: tlsFailure });
+  const checker = createUpdateChecker({ ...h.options, getWithCa, systemCa: () => ca });
+  assert.deepEqual([await checker.check(), checker.lastError], [{ version: "1.2.0" }, null]);
+  // 查成了：记下查到的清单版本号和这次请求的时间（限频期间再调 check() 不请求，这两个值不变）
+  assert.deepEqual([checker.published, checker.checkedAt !== null], ["1.2.0", true]);
+  const checkedAt = checker.checkedAt;
+  assert.deepEqual([await checker.check(), checker.checkedAt === checkedAt], [{ version: "1.2.0" }, true]);
+  // 同一个地址、同一个清单，只是把系统信任的根证书挂到这一次请求上
+  assert.deepEqual([h.calls.length, retry.length, retry[0].url === h.calls[0].url, retry[0].ca === ca, retry[0].timeoutMs > 0], [1, 1, true, true, true]);
+  // 运行时读不到系统根证书（太老的 Node）：安静跳过，原因照旧记下
+  const none = createUpdateChecker({ ...harness({ rootPath, home, reply: tlsFailure }).options, getWithCa, systemCa: () => null });
+  assert.deepEqual([await none.check(), none.lastError, none.published, none.checkedAt !== null], [null, "network (UNABLE_TO_VERIFY_LEAF_SIGNATURE)", null, true]);
+  // 第二条路也没成：记第二条路的原因
+  const stillDown = createUpdateChecker({ ...harness({ rootPath, home, reply: tlsFailure }).options, getWithCa: async () => { throw refused(); }, systemCa: () => ca });
+  assert.deepEqual([await stillDown.check(), stillDown.lastError], [null, "network (ECONNREFUSED)"]);
+  assert.equal(retry.length, 1);
+  // 不是证书问题的失败（断网、超时）不走第二条路
+  const offline = createUpdateChecker({ ...harness({ rootPath, home, reply: refused }).options, getWithCa, systemCa: () => ca });
+  assert.deepEqual([await offline.check(), offline.lastError], [null, "network (ECONNREFUSED)"]);
+  const timedOut = createUpdateChecker({ ...harness({ rootPath, home, reply: () => { throw Object.assign(new Error("aborted"), { name: "TimeoutError" }); } }).options, getWithCa, systemCa: () => ca });
+  assert.deepEqual([await timedOut.check(), timedOut.lastError], [null, "timeout"]);
+  assert.equal(retry.length, 1);
+});
+
+test("getWithCertificates wraps the reply in a Response, refuses nothing and turns an idle socket into a TimeoutError", async () => {
+  const { EventEmitter } = await import("node:events");
+  const ca = ["cert"];
+  const serving = (status, body) => (url, options, onResponse) => {
+    const req = new EventEmitter();
+    req.end = () => process.nextTick(() => {
+      const res = new EventEmitter();
+      res.statusCode = status;
+      onResponse(res);
+      res.emit("data", Buffer.from(body.slice(0, 5)));
+      res.emit("data", Buffer.from(body.slice(5)));
+      res.emit("end");
+    });
+    return req;
+  };
+  const seen = [];
+  const response = await getWithCertificates("https://example.test/manifest.json", { ca, timeoutMs: 1234, request: (url, options, onResponse) => { seen.push([url, options]); return serving(200, "{\"plugins\":[]}")(url, options, onResponse); } });
+  assert.deepEqual([response.status, await response.json()], [200, { plugins: [] }]);
+  assert.deepEqual(seen, [["https://example.test/manifest.json", { ca, timeout: 1234 }]]);
+  assert.equal((await getWithCertificates("https://example.test/manifest.json", { ca, request: serving(503, "nope") })).ok, false);
+  const hanging = () => {
+    const req = new EventEmitter();
+    req.end = () => process.nextTick(() => req.emit("timeout"));
+    req.destroy = (error) => process.nextTick(() => req.emit("error", error));
+    return req;
+  };
+  await assert.rejects(getWithCertificates("https://example.test/manifest.json", { ca, request: hanging }), (error) => error?.name === "TimeoutError");
+});
+
+test("the real system certificate store is readable in this runtime, or admitted unreadable", () => {
+  const ca = systemCertificates();
+  assert.ok(ca === null || (Array.isArray(ca) && ca.length > 0 && ca.every((item) => /BEGIN CERTIFICATE/.test(item))));
+  assert.equal(isTlsError({ cause: { code: "UNABLE_TO_VERIFY_LEAF_SIGNATURE" } }), true);
+  assert.equal(isTlsError(Object.assign(new Error("x"), { code: "SELF_SIGNED_CERT_IN_CHAIN" })), true);
+  assert.equal(isTlsError({ cause: { code: "ECONNREFUSED" } }), false);
+  assert.equal(isTlsError(new Error("plain")), false);
 });
 
 test("checks are rate limited and the last answer is reused in between", async (t) => {

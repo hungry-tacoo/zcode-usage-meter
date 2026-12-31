@@ -178,6 +178,14 @@ export function quotaStatusText({ windows, compact = false, switchTo, now = Date
     const unit = copy.creditUnit ?? "";
     return [`${credits(stock.remaining)} ${unit}`, `${credits(stock.remaining)}`].find(fits) ?? `${credits(stock.remaining)}`;
   }
+  // 积分账号里按周期重置的那一种（如 Trae 的月度积分 600）：同样写数量（「600 积分」），但百分比仍有意义——
+  // 快用完时带彩点（阈值与 GLM 窗口相同：「🟠96 积分」），不悬停也看得出快没了。混着存量窗口的不算：存量的百分比没有意义，不能拿来染色。
+  const periodic = list.every((window) => window.credits === true && window.stock !== true) ? tightest : null;
+  if (periodic && Number.isFinite(periodic.remaining)) {
+    const unit = copy.creditUnit ?? "";
+    const dot = levelDot(periodic.percentRemaining);
+    return [`${dot}${credits(periodic.remaining)} ${unit}`, `${dot}${credits(periodic.remaining)}`].find(fits) ?? `${dot}${credits(periodic.remaining)}`;
+  }
   const part = (window, gap) => `${levelDot(window.percentRemaining)}${chipName(window, lang)}${gap}${chipPct(window)}`;
   const bare = (window) => `${levelDot(window.percentRemaining)}${chipPct(window)}`;
   // 由宽到窄依次退让：去周窗口的空格 → 去两个空格 → 周窗口只留彩点和数字 → 只留第一个窗口 → 只留最紧窗口的彩点和数字。
