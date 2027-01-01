@@ -120,6 +120,12 @@
   .plan .peakline { margin: -2px 0 8px; font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
   .plan .peakline.peak { color: var(--warn); }
   .plan .peakline.offpeak { color: var(--ok); }
+  /* 高峰时段规则的核对提醒：官方文档里的说法和插件内置的不一样了（.changed，已按文档算）/ 认不出来（.unparsed，可能不准）。
+     一行小字 + 一个「官方说明」链接，不用悬停 */
+  .plan .peakrule { display: flex; flex-wrap: wrap; gap: 2px 8px; margin: -2px 0 8px; padding: 5px 9px; border-radius: 7px; font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
+  .plan .peakrule.changed { color: var(--warn); background: color-mix(in srgb, var(--warn) 10%, transparent); }
+  .plan .peakrule.unparsed { color: var(--bad); background: color-mix(in srgb, var(--bad) 10%, transparent); }
+  .plan .peakrule a { flex: 0 0 auto; color: inherit; text-underline-offset: 2px; }
   /* 卡片很窄时标题自己折行，右上角的「当前」「缓存值」「隐藏」不跟着竖着拆成两行 */
   .plan .head strong { min-width: 0; overflow-wrap: anywhere; }
   .plan .head .headRight { flex-shrink: 0; white-space: nowrap; }
@@ -225,6 +231,36 @@
   .plan .cb.row .cb-bar { flex-basis: 100%; margin: 4px 0 0; }
   /* 套餐名（Free Plan、Credits……）：账号名或标题旁边的小字 */
   .plan .who .planname, .plan .headRight .planname { font-size: 11px; font-weight: 400; color: var(--muted); white-space: nowrap; }
+  /* ── 一个上游有 3 个以上账号时：当前账号（或最近用过的）全宽置顶，其余每个折成一行 ──
+     （.accounts.many：置顶那格 .account.lead 占满一行；其余 .account.row 是可点的折叠行，点开才显示全部池子） */
+  .plan .accounts.many { grid-template-columns: 1fr; gap: 0; }
+  .plan .accounts.many > .account.lead { padding-bottom: 10px; margin-bottom: 4px; border-bottom: 1px solid var(--line); }
+  .plan .accounts.many > .account.lead .who { justify-content: flex-start; margin-bottom: 6px; }
+  /* 置顶账号全宽，两个池子固定并排（WorkBuddy 的「积分 | 额外积分」）；三个以上池子的上游退回自动换行 */
+  .plan .accounts.many > .account.lead .cb-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 14px; }
+  .plan .accounts.many > .account.lead .cb-row > .cb:nth-child(n+3) { grid-column: 1 / -1; }
+  .plan .accounts.many > .account.lead .cb.total { margin-top: 6px; }
+  .plan .account.row { display: block; border-top: 1px solid var(--line); }
+  .plan .account.row:first-child { border-top: 0; }
+  /* 折叠行的头：账号名（长了省略）· 套餐 · 当前 / 用过 · 右边一句关键数字 + 展开箭头。整行是按钮 */
+  .plan .account.row .fold { display: flex; align-items: center; gap: 6px; width: 100%; padding: 7px 2px; border: 0; background: transparent; box-shadow: none; text-align: left; cursor: pointer; color: inherit; font: inherit; }
+  .plan .account.row .fold:hover { background: color-mix(in srgb, var(--text) 4%, transparent); }
+  .plan .account.row .fold .name { flex: 0 1 auto; min-width: 0; font-size: 12px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .plan .account.row .fold .planname, .plan .account.row .fold .tag, .plan .account.row .fold .served, .plan .account.row .fold .stale { flex: 0 0 auto; }
+  .plan .account.row .fold .tag { font-size: 10px; padding: 0 6px; }
+  .plan .account.row .fold .key { flex: 1 1 0; min-width: 0; margin-left: auto; font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: right; }
+  .plan .account.row .fold .key .when { color: var(--muted); }
+  /* 窄面板：先省掉「N 天后到期」那截（数字和百分比留着；悬停能看全） */
+  @media (max-width: 380px) { .plan .account.row .fold .key .when { display: none; } }
+  .plan .account.row .fold .key b { font-size: 12px; font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
+  .plan .account.row .fold .key.low b { color: var(--warn); }
+  .plan .account.row .fold .key.bad b { color: var(--bad); }
+  .plan .account.row .fold .chev { flex: 0 0 auto; color: var(--muted); font-size: 10px; transform: rotate(0deg); transition: transform .12s; }
+  .plan .account.row.open .fold .chev { transform: rotate(90deg); }
+  .plan .account.row .detail { display: none; padding: 2px 2px 8px; }
+  .plan .account.row.open .detail { display: block; }
+  .plan .account.row.open .fold .key { visibility: hidden; }
+  @media (prefers-reduced-motion: reduce) { .plan .account.row .fold .chev { transition: none; } }
   /* 隐藏后的来源：额度来源底部一小行，点名字逐个恢复，或全部恢复。规则里写了 display，hidden 属性要单独指定才生效 */
   #quotaTop .hiddenbar[hidden] { display: none; }
   #quotaTop .hiddenbar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--line); font-size: 12px; color: var(--muted); }
@@ -367,15 +403,19 @@
       // 网关替上游读的数字有多旧
       staleReadBefore: "magpie ", staleReadMin: " 分钟前读取", staleReadHour: " 小时前读取", staleReadTip: "这份数字是 magpie 替上游读的，插件每次只是向它要一份；多久重新读一次由 magpie 自己安排",
       // GLM 的高峰时段标签；余额为什么变橙 / 变红
-      peakTag: "全价", offPeakTag: "5 折", peakTip: "GLM Coding Plan 的高峰时段是工作日 14:00–18:00（北京时间）：此时按全价扣积分，其余时段按 5 折。个人版与团队版相同。",
-      // 时段的具体时间：标题下的一行，不悬停也看得到
-      peakLine: "高峰时段（工作日 14:00–18:00，北京时间）：现在按全价扣积分，18:00 后回到 5 折。", offPeakLine: "现在是非高峰时段，积分按 5 折扣；高峰时段（工作日 14:00–18:00，北京时间）按全价。",
+      peakTag: "全价", offPeakTag: "5 折",
+      // 高峰时段的说明：{rule} 由扩展端按官方文档核对后的规则填（如「周一至周五 14:00–18:00（UTC+8）」）；默认是内置规则
+      peakTip: "GLM Coding Plan 的高峰时段是{rule}：此时按全价扣积分，其余时段按 5 折。个人版与团队版相同。",
+      peakLine: "高峰时段 {rule}：现在按全价扣积分，其余时段按 5 折。", offPeakLine: "现在是非高峰时段，积分按 5 折扣；高峰时段 {rule} 按全价。",
+      // 规则核对的提醒（时段说明行的前面）：文档里的规则和插件内置的不一样了 / 那句话认不出来了
+      peakChanged: "官方文档里的高峰时段改成了「{rule}」，已按新规则计算；请更新插件。", peakUnparsed: "官方文档里的高峰时段说法变了，插件认不出来——现在的「全价 / 5 折」可能不准，请看官方页面。",
+      peakDocLink: "官方说明",
       lowTitle: "余额已降到插件设置里的「余额提醒线」及以下", emptyTitle: "余额已是 0",
       // 多账号卡片里：网关最近一次经这个账号回答请求是多久之前（servedBefore 在中文里是空的，英文里是 "used "）
       servedNow: "刚刚用过", servedBefore: "", servedMin: " 分钟前用过", servedHour: " 小时前用过", servedDay: " 天前用过",
       // 积分账号的分块（照 magpie 的用量页）：每块的标签行、数值行、次要行
       cbLeft: "剩余", cbResetsAt: "重置于", cbExpiresAt: "过期于", cbCarries: "保留", cbPace: "配速", cbToday: "今天", cbAllAccounts: "全部 {n} 个账号",
-      cbInPrefix: "", cbInMin: " 分钟后", cbInHour: " 小时后", cbInDay: " 天后",
+      cbInPrefix: "", cbInMin: " 分钟后", cbInHour: " 小时后", cbInDay: " 天后", cbExpiresWord: "到期", cbResetsWord: "重置",
       // 今日消费按模型（阿里云百炼）
       todayByModel: "今日按模型：", otherModels: "其它", moreModelsBefore: " 等 ", moreModelsAfter: " 个",
       // 来源查询失败：认得的错误码配一句能照着做的话
@@ -432,12 +472,14 @@
       reloaded: "Keys reloaded", reloadedSame: ": no key changed", reloadedChanged: ": new keys in use", reloadedSources: " sources", keysChanged: "Keys changed in ZCode and were reloaded automatically",
       staleReadBefore: "read by magpie ", staleReadMin: " min ago", staleReadHour: " h ago", staleReadTip: "magpie reads the vendor for this account; the plugin only asks magpie, and magpie decides when to read again",
       // GLM's peak-hours tag; why a balance is orange / red
-      peakTag: "Full price", offPeakTag: "50% off", peakTip: "GLM Coding Plan peak hours are Mon–Fri 14:00–18:00 (UTC+8): full price then, 50% off at other times. Same for personal and team plans.",
-      peakLine: "Peak hours (Mon–Fri 14:00–18:00, UTC+8): full price now, 50% off again after 18:00.", offPeakLine: "Off-peak now: credits count at 50%. Peak hours (Mon–Fri 14:00–18:00, UTC+8) are full price.",
+      peakTag: "Full price", offPeakTag: "50% off", peakTip: "GLM Coding Plan peak hours are {rule}: full price then, 50% off at other times. Same for personal and team plans.",
+      peakLine: "Peak hours {rule}: full price now, 50% off the rest of the time.", offPeakLine: "Off-peak now: credits count at 50%. Peak hours {rule} are full price.",
+      peakChanged: "The official docs now say peak hours are {rule} — the plugin already follows that, please update it.", peakUnparsed: "The official docs changed how they word peak hours and the plugin cannot read it — the Full price / 50% off tag may be wrong, check the official page.",
+      peakDocLink: "official page",
       lowTitle: "Balance has reached the low-balance line set in the plugin settings", emptyTitle: "Balance is 0",
       servedNow: "used just now", servedBefore: "used ", servedMin: " min ago", servedHour: " h ago", servedDay: " d ago",
       cbLeft: "left", cbResetsAt: "resets at", cbExpiresAt: "expires", cbCarries: "carry over", cbPace: "pace", cbToday: "today", cbAllAccounts: "all {n} accounts",
-      cbInPrefix: "in ", cbInMin: " min", cbInHour: " h", cbInDay: " d",
+      cbInPrefix: "in ", cbInMin: " min", cbInHour: " h", cbInDay: " d", cbExpiresWord: "", cbResetsWord: " reset",
       todayByModel: "Today by model — ", otherModels: "other", moreModelsBefore: " and ", moreModelsAfter: " more",
       errColon: ": ", errOpen: " (", errClose: ")",
       errAuth: "the key is invalid or not allowed; check the provider settings in ZCode", errRate: "the vendor is rate-limiting requests; try again later", errServer: "the vendor's API has a temporary problem; try again later",
@@ -586,6 +628,24 @@
     }
     // 合计那一块：账号是不重置的存量、又有几个规则不同的池子时（WorkBuddy），合计的百分比没有意义，进度条用普通强调色
     container.appendChild(creditBlock(result.summary, { total: true, neutral: stock && pools.length > 0 }));
+  }
+
+  // 折叠行右边的那一句：优先写不重置、会到期的那一池（WorkBuddy 的「额外积分」——基础的「积分」人人都一样、月月重置，没有信息量），
+  // 没有就写合计，再不行写第一个池子：「326.79 / 2,600 积分 · 12.6% · 2 天后到期」。读不出的账号返回 null。
+  // level 沿用阈值（≤ 20% 橙、≤ 5% 红），数字跟着变色。
+  function keyFigures(result) {
+    if (!result || result.ok === false) return null;
+    var pools = Array.isArray(result.pools) ? result.pools : [];
+    // 不重置的池子没有 resetAt（WorkBuddy 的「额外积分」）；按周期重置的池子（基础的「积分」）有
+    var pick = pools.find(function (pool) { return pool && !Number.isFinite(pool.resetAt) && Number.isFinite(pool.remaining); })
+      || (result.summary && Number.isFinite(result.summary.remaining) ? result.summary : null)
+      || pools.find(function (pool) { return pool && Number.isFinite(pool.remaining); });
+    if (!pick || !Number.isFinite(pick.remaining) || !Number.isFinite(pick.total) || pick.total <= 0) return null;
+    var left = Number.isFinite(pick.leftPercent) ? pick.leftPercent : (pick.remaining / pick.total) * 100;
+    var now = Date.now();
+    var when = Number.isFinite(pick.expiresAt) && pick.expiresAt > now ? inWords(pick.expiresAt) + t.cbExpiresWord
+      : Number.isFinite(pick.resetAt) && pick.resetAt > now ? inWords(pick.resetAt) + t.cbResetsWord : "";
+    return { numbers: count(pick.remaining) + " / " + count(pick.total), unit: " " + t.creditsUnit + " · " + percent1(left), when: when, level: left <= 5 ? "bad" : left <= 20 ? "low" : "" };
   }
 
   // 同一上游的多个账号：顶部一块「全部 N 个账号」的汇总（照 magpie）——每个池子一行合计，标签在左、数字在右，下面一根细条。
@@ -879,11 +939,19 @@
     hint.hidden = false;
   }
 
+  // 高峰时段的文字：扩展端按官方文档核对后的规则（zh / en 两份）；扩展端还没核对、或数据是旧版扩展给的，用内置规则的说法
+  var PEAK_DOC_URL = "https://docs.bigmodel.cn/cn/coding-plan";
+  function ruleText(data) {
+    var rule = data && data.peakRule;
+    return (rule && (language === "zh" ? rule.rule : rule.ruleEn)) || (language === "zh" ? "周一至周五 14:00–18:00（UTC+8）" : "Mon–Fri 14:00–18:00 (UTC+8)");
+  }
+
   // 标题旁的更新控件（#updateTag 是个按钮）：查到新版本 →「更新到 x.y.z」，点了调用扩展端的 update 工具（由 ZCode 自带的更新命令安装）；
   // 正在更新 →「正在更新…」；点过并成功 →「已更新到 x.y.z」；点过但失败 → 按钮写成「更新失败 · 点此重试」。
   // 标题下面另有一行（#updateNote），不用悬停就看得见：更新中是细条 +「正在下载并安装 x · 已用 N 秒」；更新完是「请完全退出并重启 ZCode」；失败是原因。
   // 版本号与失败原因都来自扩展端，一律用 textContent 放进去，不拼 HTML。
   var latestQuota = null; // 最近一次读到的额度工具返回：点按钮时据此判断有没有可更新的版本
+  var openRows = new Set(); // 同一上游 3 个以上账号时，用户点开查看的折叠行（来源 id）：面板每 2 秒重建卡片，展开状态要留着
   var updateFailure = null; // { detail }：上一次点「更新」失败的原因；更新成功或没有新版本可更新时清掉
   var updateClickBusy = false; // 「更新」工具正在跑（扩展端还没返回）
   var updateBusySince = null; // 这一轮更新的起点（毫秒时间戳）：扩展端给了就用它的，没给就按本页第一次看到它在跑算
@@ -1278,7 +1346,7 @@
       var glmSeat = typeof data.glmPeak === "boolean" && results.some(function (item) { return String(item.source).split("@")[0] === "glm-plan"; });
       if (glmSeat) {
         var peak = document.createElement("span"); peak.className = "tag " + (data.glmPeak ? "peak" : "offpeak");
-        peak.textContent = data.glmPeak ? t.peakTag : t.offPeakTag; peak.title = t.peakTip; right.appendChild(peak);
+        peak.textContent = data.glmPeak ? t.peakTag : t.offPeakTag; peak.title = t.peakTip.replace("{rule}", ruleText(data)); right.appendChild(peak);
       }
       // 隐藏按钮：只收进面板，随时可在额度来源底部恢复。并起来的卡片一按就是整张卡（里面的每个账号）
       var hide = document.createElement("button"); hide.type = "button"; hide.className = "hide"; hide.textContent = t.hideCard; hide.title = t.hideTip;
@@ -1288,14 +1356,33 @@
       card.appendChild(head);
       if (glmSeat) {
         var hours = document.createElement("div"); hours.className = "peakline " + (data.glmPeak ? "peak" : "offpeak");
-        hours.textContent = data.glmPeak ? t.peakLine : t.offPeakLine; card.appendChild(hours);
+        hours.textContent = (data.glmPeak ? t.peakLine : t.offPeakLine).replace("{rule}", ruleText(data)); card.appendChild(hours);
+        // 官方文档里的高峰时段和插件内置的不一样了 / 说法认不出来了：在时段说明前面加一句警示（规则变了已经按文档算，但插件本身该更新了）
+        var check = data.peakRule && data.peakRule.status;
+        if (check === "changed" || check === "unparsed") {
+          var notice = document.createElement("div"); notice.className = "peakrule " + check;
+          var text = document.createElement("span"); text.textContent = (check === "changed" ? t.peakChanged : t.peakUnparsed).replace("{rule}", ruleText(data)); notice.appendChild(text);
+          var link = document.createElement("a"); link.href = PEAK_DOC_URL; link.textContent = t.peakDocLink; notice.appendChild(link);
+          card.appendChild(notice);
+        }
       }
       if (merged) {
         // 顶部先来一块「全部 N 个账号」的汇总（只有扩展端给了结构化合计的账号才计入）
         appendGroupSummary(card, results.filter(function (result) { return result.ok && result.summary; }));
-        var accounts = document.createElement("div"); accounts.className = "accounts";
-        results.forEach(function (result) {
-          var cell = document.createElement("div"); cell.className = "account";
+        // 账号顺序：当前会话用的那个最前；其余按网关最近经它回答请求的时间（新的在前），没记过的排最后
+        var ordered = results.slice().sort(function (a, b) {
+          var rank = function (item) { return isCurrent(item) ? 2 : Number.isFinite(item.lastServedAt) ? 1 : 0; };
+          return (rank(b) - rank(a)) || ((b.lastServedAt ?? 0) - (a.lastServedAt ?? 0));
+        });
+        // 3 个以上账号：第一个全宽置顶（.lead），其余每个折成一行（.row，点开看全部池子）。1–2 个：并排
+        var many = ordered.length >= 3;
+        var accounts = document.createElement("div"); accounts.className = "accounts" + (many ? " many" : "");
+        ordered.forEach(function (result, index) {
+          var lead = !many || index === 0;
+          var cell = document.createElement("div"); cell.className = "account" + (many ? (lead ? " lead" : " row") : "");
+          // 面板每 2 秒重建一次卡片：用户点开的行记在 openRows 里（按来源 id），重建时照样是打开的
+          var wasOpen = many && !lead && openRows.has(result.source);
+          if (wasOpen) cell.classList.add("open");
           var who = document.createElement("div"); who.className = "who";
           who.appendChild(document.createTextNode(result.account || result.label || result.source));
           // 套餐名（Free Plan、Credits……）照 magpie 写在账号旁边
@@ -1305,8 +1392,41 @@
           // 同一个上游有多个账号时，网关最近经哪个账号回答过请求是有用的信息（它自己会换账号）：账号名后面写一句「N 分钟前用过」
           var served = result.lastServedAt ? servedText(result.lastServedAt) : "";
           if (served) { var used = document.createElement("span"); used.className = "served"; used.textContent = served; who.appendChild(used); }
-          cell.appendChild(who);
-          appendBody(cell, result, false);
+          if (lead) {
+            cell.appendChild(who);
+            appendBody(cell, result, false);
+          } else {
+            // 折叠行：头是按钮（账号名 · 套餐 · 当前 / 用过 … 右边一句关键数字 ▸），点开显示全部池子。
+            // who 里的内容原样搬过去：账号名（文本节点）包成 .name，长了省略
+            var fold = document.createElement("button"); fold.type = "button"; fold.className = "fold";
+            Array.from(who.childNodes).forEach(function (node) {
+              if (node.nodeType === 3) {
+                var name = document.createElement("span"); name.className = "name"; name.textContent = node.textContent; fold.appendChild(name);
+              } else {
+                fold.appendChild(node);
+              }
+            });            var brief = keyFigures(result);
+            if (brief) {
+              var key = document.createElement("span"); key.className = "key" + (brief.level ? " " + brief.level : "");
+              var big = document.createElement("b"); big.textContent = brief.numbers; key.appendChild(big);
+              key.appendChild(document.createTextNode(brief.unit));
+              if (brief.when) { var when = document.createElement("span"); when.className = "when"; when.textContent = " · " + brief.when; key.appendChild(when); }
+              key.title = brief.numbers + brief.unit + (brief.when ? " · " + brief.when : "");
+              fold.appendChild(key);
+            }
+            var chev = document.createElement("span"); chev.className = "chev"; chev.textContent = "▸"; fold.appendChild(chev);
+            fold.setAttribute("aria-expanded", wasOpen ? "true" : "false");
+            var detail = document.createElement("div"); detail.className = "detail"; detail.hidden = !wasOpen;
+            fold.addEventListener("click", function () {
+              var open = cell.classList.toggle("open");
+              fold.setAttribute("aria-expanded", open ? "true" : "false");
+              detail.hidden = !open;
+              // 记住展开的行（按来源 id），面板每 2 秒重建卡片时沿用；收起就忘掉。离开面板就清空（页面变量，关了就没）
+              if (open) openRows.add(result.source); else openRows.delete(result.source);
+            });
+            cell.appendChild(fold); cell.appendChild(detail);
+            appendBody(detail, result, false);
+          }
           accounts.appendChild(cell);
         });
         card.appendChild(accounts);

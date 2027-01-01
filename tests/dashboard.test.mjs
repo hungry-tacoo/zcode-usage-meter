@@ -21,12 +21,14 @@ class Element {
   }
   get className() { return [...this.classes].join(" "); }
   set className(value) { this.classes = new Set(String(value).split(/\s+/).filter(Boolean)); }
-  get classList() {
-    const classes = this.classes;
-    return { add: (...names) => names.forEach((name) => classes.add(name)), contains: (name) => classes.has(name) };
-  }
   get textContent() { return this.children.map((child) => (typeof child === "string" ? child : child.textContent)).join(""); }
   set textContent(value) { this.children = [String(value)]; }
+  // 真实 DOM 的 childNodes：文本节点带 nodeType 3（假 DOM 里文本存成字符串，这里按需包一层）
+  get childNodes() { return this.children.map((child) => (typeof child === "string" ? { nodeType: 3, textContent: child } : Object.assign(child, { nodeType: 1 }))); }
+  get classList() {
+    const classes = this.classes;
+    return { add: (...names) => names.forEach((name) => classes.add(name)), contains: (name) => classes.has(name), toggle: (name, force) => { const on = force === undefined ? !classes.has(name) : force; if (on) classes.add(name); else classes.delete(name); return on; } };
+  }
   get placeholder() { return this.attributes.placeholder ?? ""; }
   set placeholder(value) { this.attributes.placeholder = String(value); }
   appendChild(child) { this.children.push(child); return child; }
@@ -37,7 +39,7 @@ class Element {
   async click() { for (const handler of this.handlers.click ?? []) await handler({ preventDefault() {}, target: this }); }
   findAll(predicate) {
     const found = [];
-    const walk = (node) => { for (const child of node.children) { if (typeof child === "string") continue; if (predicate(child)) found.push(child); walk(child); } };
+    const walk = (node) => { for (const child of node.children) { if (typeof child === "string" || !(child instanceof Element)) continue; if (predicate(child)) found.push(child); walk(child); } };
     walk(this);
     return found;
   }
@@ -418,6 +420,81 @@ test("credit accounts are drawn the way magpie does: blocks with a label, remain
   assert.equal(englishCard.findAll((node) => node.className === "cb-group-head")[0].textContent, "all 2 accounts");
   assert.deepEqual(blocks(englishCard.findAll((node) => node.classList.contains("account"))[0]).map((node) => part(node, "cb-num").textContent), ["0 / 500 credits · left 0%", "426.79 / 2,700 credits · left 15.8%", "426.79 / 3,200 credits · left 13.3%"]);
   assert.match(blocks(englishCard.findAll((node) => node.classList.contains("account"))[0])[0].findAll((node) => node.className === "cb-sub")[0].textContent, /^resets at .+ · in (15 h|\d+ min)$/);
+});
+
+test("three or more accounts of one upstream: the current one (or the most recently used) goes full-width on top, the rest collapse to one line each and expand on click", async () => {
+  // 2026-12-31 用户问「一个人有 3/4 个账号怎么放」：原来 auto-fit 硬挤成两列，每列 160px，池子上下堆，一个账号 300 多像素高。
+  const pool = (zh, en, remaining, total, extra = {}) => ({ label: { zh, en }, remaining, total, used: total - remaining, usedPercent: (1 - remaining / total) * 100, leftPercent: (remaining / total) * 100, resetAt: null, expiresAt: null, expiring: null, expiringSoon: false, today: null, since: null, carries: null, pace: null, parts: { zh: [], en: [] }, ...extra });
+  const account = (user, extraRemaining, extraTotal, extra = {}) => ({ ok: true, source: `magpie@${user}`, label: `WorkBuddy · ${user}`, kind: "quota", fetchedAt: now, display: { zh: `${extraRemaining} 积分`, en: `${extraRemaining} credits` }, plan: "Free plan", todayUsed: { credits: 0, unit: "credits" },
+    upstream: { id: "workbuddy", label: "WorkBuddy" }, account: user,
+    windows: [{ ...window("总积分", "Total credits", extraRemaining / (extraTotal + 500), null, extraTotal + 500), remaining: extraRemaining, unit: "credits", stock: true }],
+    pools: [pool("积分", "Credits", 0, 500, { resetAt: now + day }), pool("额外积分", "Extra credits", extraRemaining, extraTotal, { expiresAt: now + 2 * day })],
+    summary: pool("总积分", "Total credits", extraRemaining, extraTotal + 500), ...extra });
+  const a = account("188****7850", 326.79, 2600, { lastServedAt: now - 20 * 60_000 });
+  const b = account("DeR", 471, 2800, { lastServedAt: now - 5 * 60_000 });
+  const c = account("Ri", 12.4, 2000, { lastServedAt: now - 3 * day });
+  const d = account("acme.wang@outlook.com", 2600, 3000);
+  const page = await renderDashboard({ tools: { snapshot, quota: quotaWith({ results: [a, b, c, d], currentSourceId: "magpie@DeR" }) } });
+  const blocks = (node) => node.findAll((item) => /^cb( |$)/.test(item.className));
+  const card = cards(page)[0];
+  const cells = card.findAll((node) => node.classList.contains("account"));
+  const cls = (node) => node.className;
+  // 3 个以上：第一个全宽置顶，其余是折叠行；顺序 = 当前 → 最近用过 → 没用过
+  assert.equal(cls(card.findAll((node) => node.classList.contains("accounts"))[0]), "accounts many");
+  assert.deepEqual(cells.map(cls), ["account lead", "account row", "account row", "account row"]);
+  // 每格的账号名：置顶格是 .who 的第一个文本节点，折叠行是 .name
+  const nameOf = (cell) => cell.findAll((node) => node.className === "name")[0]?.textContent ?? cell.findAll((node) => node.className === "who")[0].children[0];
+  assert.deepEqual(cells.map(nameOf), ["DeR", "188****7850", "Ri", "acme.wang@outlook.com"]);
+  // 置顶那格带「当前」，池子照常画
+  assert.equal(cells[0].findAll((node) => node.className === "tag")[0].textContent, "当前");
+  assert.equal(blocks(cells[0]).length, 3);
+  // 折叠行：头是按钮（账号名 · 套餐 · 用过 … 右边一句关键数字 ▸），正文默认不显示
+  const fold = cells[1].findAll((node) => node.className === "fold")[0];
+  assert.equal(fold.tagName, "BUTTON");
+  assert.equal(fold.getAttribute("aria-expanded"), "false");
+  assert.match(fold.textContent, /^188\*\*\*\*7850Free plan20 分钟前用过.*▸$/);
+  // 关键数字写的是不重置、会到期的那一池（额外积分），不是人人都一样的「积分」；数字加粗，到期另起一截
+  const key = fold.findAll((node) => node.classList.contains("key"))[0];
+  assert.equal(key.className, "key low");
+  assert.equal(key.findAll((node) => node.tagName === "B")[0].textContent, "326.79 / 2,600");
+  assert.match(key.textContent, /^326\.79 \/ 2,600 积分 · 12\.6% · 2 天后到期$/);
+  assert.equal(key.title, "326.79 / 2,600 积分 · 12.6% · 2 天后到期");
+  assert.equal(cells[1].findAll((node) => node.className === "detail")[0].hidden, true);
+  // 剩 0.6% 的那行是红色；没记过「用过」的什么都不写
+  assert.equal(cells[2].findAll((node) => node.classList.contains("key"))[0].className, "key bad");
+  assert.equal(cells[3].findAll((node) => node.classList.contains("key"))[0].className, "key");
+  assert.equal(cells[3].findAll((node) => node.className === "served").length, 0);
+  // 点一行：展开显示全部池子，再点收起
+  await fold.click();
+  await flush();
+  assert.equal(cls(cells[1]), "account row open");
+  assert.equal(fold.getAttribute("aria-expanded"), "true");
+  assert.equal(cells[1].findAll((node) => node.className === "detail")[0].hidden, false);
+  assert.equal(blocks(cells[1].findAll((node) => node.className === "detail")[0]).length, 3);
+  await fold.click();
+  await flush();
+  assert.equal(cls(cells[1]), "account row");
+  // 每 2 秒读一次数据不会把展开状态冲掉：重建卡片时沿用之前打开的账号
+  await fold.click();
+  await flush();
+  await page.retick();
+  await flush();
+  const again = cards(page)[0].findAll((node) => node.classList.contains("account"));
+  assert.equal(again[1].classList.contains("open"), true);
+  // 1–2 个账号：还是并排，不折
+  const two = cards(await renderDashboard({ tools: { snapshot, quota: quotaWith({ results: [a, b] }) } }))[0];
+  assert.equal(two.findAll((node) => node.classList.contains("accounts"))[0].className, "accounts");
+  assert.equal(two.findAll((node) => node.classList.contains("fold")).length, 0);
+  // 读不出的账号：没有关键数字，但行还在（原因在展开里）
+  const broken = { ...account("X", 1, 100), ok: false, error: "source-error", message: "no plan" };
+  const withBroken = cards(await renderDashboard({ tools: { snapshot, quota: quotaWith({ results: [a, b, broken] }) } }))[0];
+  const lastRow = withBroken.findAll((node) => node.classList.contains("account")).at(-1);
+  assert.equal(lastRow.findAll((node) => node.classList.contains("key")).length, 0);
+  assert.match(lastRow.textContent, /no plan/);
+  // 英文：排序同上（b 置顶，a 是第一个折叠行）；英文的「in 2 d」本身就说完了，不再加「expires」
+  const english = cards(await renderDashboard({ tools: { snapshot: { ...snapshot, locale: "en" }, quota: quotaWith({ results: [a, b, c] }) }, locale: "en-US" }))[0];
+  const ekey = english.findAll((node) => node.classList.contains("key"))[0];
+  assert.equal(ekey.title, "326.79 / 2,600 credits · 12.6% · in 2 d");
 });
 
 test("the dashboard shows a switch hint above the cards only when the extension suggests a seat", async () => {
@@ -878,21 +955,52 @@ test("balance cards turn orange under the low-balance line and red at zero; GLM 
   // GLM 席位的卡片标题旁标出高峰时段，时段的具体时间写在标题下一行（不悬停也看得到）；其它来源不标
   const glm = cards(page)[3];
   assert.equal(cardName(glm), "BigModel Coding Plan 2");
+  // 时段的说法来自扩展端核对官方文档后的规则（peakRule）；扩展端没给时退回内置规则的说法
   assert.deepEqual(glm.findAll((node) => node.classList.contains("tag")).map((node) => [node.className, node.textContent, node.title]),
-    [["tag peak", "全价", "GLM Coding Plan 的高峰时段是工作日 14:00–18:00（北京时间）：此时按全价扣积分，其余时段按 5 折。个人版与团队版相同。"]]);
+    [["tag peak", "全价", "GLM Coding Plan 的高峰时段是周一至周五 14:00–18:00（UTC+8）：此时按全价扣积分，其余时段按 5 折。个人版与团队版相同。"]]);
   const hours = (card) => card.findAll((node) => node.className.indexOf("peakline") === 0).map((node) => [node.className, node.textContent]);
-  assert.deepEqual(hours(glm), [["peakline peak", "高峰时段（工作日 14:00–18:00，北京时间）：现在按全价扣积分，18:00 后回到 5 折。"]]);
+  assert.deepEqual(hours(glm), [["peakline peak", "高峰时段 周一至周五 14:00–18:00（UTC+8）：现在按全价扣积分，其余时段按 5 折。"]]);
   assert.deepEqual(cards(page).slice(0, 3).map((card) => hours(card).length), [0, 0, 0]);
   const glmCard = (page) => cards(page).find((card) => cardName(card) === "BigModel Coding Plan 2");
   const off = await renderDashboard({ tools: { snapshot, quota: quotaWith({ glmPeak: false }) } });
   assert.deepEqual(glmCard(off).findAll((node) => node.classList.contains("tag")).map((node) => [node.className, node.textContent]), [["tag offpeak", "5 折"]]);
-  assert.deepEqual(hours(glmCard(off)), [["peakline offpeak", "现在是非高峰时段，积分按 5 折扣；高峰时段（工作日 14:00–18:00，北京时间）按全价。"]]);
+  assert.deepEqual(hours(glmCard(off)), [["peakline offpeak", "现在是非高峰时段，积分按 5 折扣；高峰时段 周一至周五 14:00–18:00（UTC+8） 按全价。"]]);
   const english = await renderDashboard({ tools: { snapshot: { ...snapshot, locale: "en" }, quota: quotaWith({ glmPeak: true }) }, locale: "en-US" });
   assert.deepEqual(glmCard(english).findAll((node) => node.classList.contains("tag")).map((node) => node.textContent), ["Full price"]);
-  assert.deepEqual(hours(glmCard(english)), [["peakline peak", "Peak hours (Mon–Fri 14:00–18:00, UTC+8): full price now, 50% off again after 18:00."]]);
+  assert.deepEqual(hours(glmCard(english)), [["peakline peak", "Peak hours Mon–Fri 14:00–18:00 (UTC+8): full price now, 50% off the rest of the time."]]);
   // 扩展端没说是不是高峰（旧版扩展）：不标，也没有那一行
   const plain = await renderDashboard({ tools: { snapshot, quota } });
   assert.equal(cards(plain).some((card) => card.findAll((node) => /peak/.test(node.className)).length > 0), false);
+});
+
+test("the peak-hour line follows the rule the extension verified against the official docs, and a changed or unreadable rule gets a visible notice", async () => {
+  // 扩展端定期核对官方文档里的高峰时段（peak-rule.mjs）：一致时只按规则写时段；变了 / 认不出来时在时段行前面加一句警示
+  const glmCard = (page) => cards(page).find((card) => cardName(card) === "BigModel Coding Plan 2");
+  const line = (card) => card.findAll((node) => node.className.indexOf("peakline") === 0)[0].textContent;
+  const notice = (card) => card.findAll((node) => node.className.indexOf("peakrule") === 0).map((node) => [node.className, node.textContent]);
+  const rule = { status: "same", checkedAt: now, rule: "周一至周五 14:00–18:00（UTC+8）", ruleEn: "Mon–Fri 14:00–18:00 (UTC+8)" };
+  const render = async (peak, extra, locale = "zh-CN", snap = snapshot) => glmCard(await renderDashboard({ tools: { snapshot: snap, quota: quotaWith({ glmPeak: peak, peakRule: { ...rule, ...extra } }) }, locale }));
+  // 核对过、一致：说法和默认一样，没有提醒
+  const same = await render(true, {});
+  assert.equal(line(same), "高峰时段 周一至周五 14:00–18:00（UTC+8）：现在按全价扣积分，其余时段按 5 折。");
+  assert.deepEqual(notice(same), []);
+  // 官方改成了 15:00–19:00：时段行按新规则写，前面一句橙色的提醒 + 官方链接
+  const changed = await render(false, { status: "changed", rule: "周一至周五 15:00–19:00（UTC+8）" });
+  assert.equal(line(changed), "现在是非高峰时段，积分按 5 折扣；高峰时段 周一至周五 15:00–19:00（UTC+8） 按全价。");
+  assert.deepEqual(notice(changed), [["peakrule changed", "官方文档里的高峰时段改成了「周一至周五 15:00–19:00（UTC+8）」，已按新规则计算；请更新插件。官方说明"]]);
+  assert.equal(changed.findAll((node) => node.tagName === "A")[0].href, "https://docs.bigmodel.cn/cn/coding-plan");
+  // 认不出来：红色的提醒，时段行退回内置的说法
+  const unparsed = await render(true, { status: "unparsed", ruleEn: "…" });
+  assert.equal(notice(unparsed)[0][0], "peakrule unparsed");
+  assert.equal(notice(unparsed)[0][1], "官方文档里的高峰时段说法变了，插件认不出来——现在的「全价 / 5 折」可能不准，请看官方页面。官方说明");
+  // 拉不到文档：什么提醒都没有（安静），说法照内置
+  const error = await render(true, { status: "error" });
+  assert.deepEqual(notice(error), []);
+  assert.equal(line(error), "高峰时段 周一至周五 14:00–18:00（UTC+8）：现在按全价扣积分，其余时段按 5 折。");
+  // 英文：按 ruleEn 写
+  const english = await render(true, { status: "changed", ruleEn: "Mon–Fri 15:00–19:00 (UTC+8)" }, "en-US", { ...snapshot, locale: "en" });
+  assert.equal(line(english), "Peak hours Mon–Fri 15:00–19:00 (UTC+8): full price now, 50% off the rest of the time.");
+  assert.deepEqual(notice(english), [["peakrule changed", "The official docs now say peak hours are Mon–Fri 15:00–19:00 (UTC+8) — the plugin already follows that, please update it.official page"]]);
 });
 
 test("the header names the current seat and model when the snapshot has them", async () => {

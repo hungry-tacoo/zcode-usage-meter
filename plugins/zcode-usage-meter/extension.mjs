@@ -5,12 +5,14 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "no
 import { dirname, join } from "node:path";
 import { defaultDbPath } from "./scripts/db.mjs";
 import { readSessionSnapshot } from "./scripts/stats.mjs";
-import { balanceAmount, balanceLevel, balanceStatusText, failureText, isGlmPeak, pickCopy, quotaStatusText, sessionStatusText, sessionTooltipText } from "./scripts/format.mjs";
+import { balanceAmount, balanceLevel, balanceStatusText, failureText, pickCopy, quotaStatusText, sessionStatusText, sessionTooltipText } from "./scripts/format.mjs";
 import { candidateProviderConfigPaths, findProviderConfig, loadProviderRules } from "./scripts/credentials.mjs";
 import { createQuotaService, seatToSwitchTo, unlistedProviders } from "./scripts/quota.mjs";
 import { createUpdateChecker, isPublishedInstall, marketplaceNameOf, PUBLISHED_PLUGIN } from "./scripts/update-check.mjs";
 import { createSelfUpdater } from "./scripts/self-update.mjs";
+import { BUILTIN_RULE, checkPeakRule, describeRule, fetchPeakPage, isPeakAt } from "./scripts/peak-rule.mjs";
 
+const PEAK_RULE_INTERVAL_MS = 24 * 3600_000; // 高峰时段规则：每 24 小时核对一次文档
 const SLOT_ID = "usage";
 const VIEW_ID = "usage-dashboard";
 const COMMAND_ID = "open-usage-dashboard";
@@ -78,7 +80,7 @@ function withTimeout(promise, ms, fallback) {
 
 // options 只给测试用：{ home, fetch, firstUpdateCheckMs, selfUpdater, now }。宿主只传 ctx，不传 options。
 // firstUpdateCheckMs 默认 5 秒：启动最忙的那一下过去就查，不用让用户等。
-export async function activate(ctx, { home, fetch: fetchImpl = globalThis.fetch, getWithCa, systemCa, firstUpdateCheckMs = 5_000, selfUpdater: selfUpdaterImpl, now = Date.now } = {}) {
+export async function activate(ctx, { home, fetch: fetchImpl = globalThis.fetch, getWithCa, systemCa, firstUpdateCheckMs = 5_000, firstPeakCheckMs = 10 * 60_000, peakFetchPage = fetchPeakPage, selfUpdater: selfUpdaterImpl, now = Date.now } = {}) {
   // 扩展 API 1.4.0（含槽位）从 ZCode 3.18.2 起可用；更早的版本没有这些接口。
   let version;
   try {
@@ -249,6 +251,35 @@ export async function activate(ctx, { home, fetch: fetchImpl = globalThis.fetch,
   }
   const updateTimer = setTimeout(() => { updateStarted = true; guarded("update check", refreshUpdate()); }, firstUpdateCheckMs);
   updateTimer.unref?.();
+
+  // GLM Coding Plan 的高峰时段规则核对：官方改规则只改文档，不会通知任何人。定时拉文档页，把「高峰时段：……」那句和内置规则比。
+  // 文档变了 → 按文档的规则算高峰、面板提醒；句子认不出来 → 面板提醒「请看官方页面」；拉不到 → 安静。
+  // 第一次在启动 10 分钟后（启动那一下宿主忙、网络忙，不凑热闹），之后每 24 小时。
+  const peakState = { result: null, view: null, rule: null };
+  let peakInFlight = null;
+  function refreshPeakRule() {
+    peakInFlight ??= (async () => {
+      try {
+        const result = await checkPeakRule({ fetchPage: peakFetchPage, now });
+        if (result.status === "error") {
+          warnOnce("peak rule", new Error(result.error));
+        } else {
+          peakState.result = result;
+          peakState.rule = result.status === "changed" ? result.rule : result.status === "same" ? result.rule : null;
+          peakState.view = { status: result.status, checkedAt: result.checkedAt, rule: describeRule(peakState.rule ?? BUILTIN_RULE), ruleEn: describeRule(peakState.rule ?? BUILTIN_RULE, "en"), documented: result.sentence ?? null };
+          if (result.status !== "same") ctx.log.info(`Usage & Quota: peak-hour rule ${result.status} (${result.sentence ?? "sentence not recognised"})`);
+        }
+      } catch (error) {
+        warnOnce("peak rule", error);
+      }
+      for (const sessionId of sessions.keys()) show(sessionId);
+    })().finally(() => { peakInFlight = null; });
+    return peakInFlight;
+  }
+  // 文档页用 node:https 带系统根证书拉（文档站的证书也可能被本机代理重签；扩展宿主里 fetch 过不了）。
+  // 测试通过 activateOptions.peakFetchPage 换成假的。
+  const peakTimer = setTimeout(() => { refreshPeakRule(); const again = setInterval(() => guarded("peak rule", refreshPeakRule()), PEAK_RULE_INTERVAL_MS); again.unref?.(); }, firstPeakCheckMs);
+  peakTimer.unref?.();
 
   // 面板里的「更新到 x.y.z」按钮：跑了 ZCode 自带的 `zcode.cjs plugins update`，与 设置 → 插件 里的更新是同一套逻辑。
   const publishedMarket = marketplaceNameOf(ctx.extension?.path);
@@ -488,8 +519,10 @@ export async function activate(ctx, { home, fetch: fetchImpl = globalThis.fetch,
           return {
             // 余额类结果带上提醒级别（empty / low / null），面板据此给余额上色
             results: quota.all().map((item) => (item?.ok && item.kind === "balance" ? { ...item, level: balanceLevel(balanceAmount(item), lowBalanceLine()) } : item)),
-            // 现在是不是 GLM 的高峰时段（工作日 14–18 点北京时间）：GLM 席位的卡片标题旁标出来
-            glmPeak: isGlmPeak(now()),
+            // 现在是不是 GLM 的高峰时段：按「生效的规则」算（文档核对一致或还没核对 → 内置；文档变了 → 文档的）
+            glmPeak: isPeakAt(peakState.rule ?? BUILTIN_RULE, now()),
+            // 高峰时段规则的核对结果：面板据此写时段说明、规则变了给提醒
+            peakRule: peakState.view,
             currentSource: provider?.id ?? null,
             // 当前会话席位的实例 id（带 @指纹），面板用它标出「当前」。
             currentSourceId: current?.source ?? null,
@@ -581,4 +614,6 @@ export async function activate(ctx, { home, fetch: fetchImpl = globalThis.fetch,
     return ctx.views.open(VIEW_ID, target);
   });
   // 这里就返回：首屏恢复在上面已经放到后台（见「首屏恢复放后台」）。
+  // 返回一个手动核对高峰时段规则的入口（宿主不用；测试用，面板以后要做「立即核对」按钮时也用它）
+  return { checkPeakRule: refreshPeakRule };
 }

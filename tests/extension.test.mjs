@@ -123,7 +123,7 @@ async function setup(t, { version = "4.2.1", locale = "zh-CN", visible = ["sess-
     views: { register(id, view) { views.set(id, view); }, open: async (id, scope) => { opened.push({ id, scope }); } },
   };
   // 测试不联网：证书校验失败后的第二条路默认关着（系统里读不到根证书），用例需要时自己通过 activateOptions 传入
-  await activate(ctx, { systemCa: () => null, getWithCa: async () => { throw new TypeError("fetch failed", { cause: Object.assign(new Error("refused"), { code: "ECONNREFUSED" }) }); }, ...activateOptions });
+  const handles = await activate(ctx, { systemCa: () => null, getWithCa: async () => { throw new TypeError("fetch failed", { cause: Object.assign(new Error("refused"), { code: "ECONNREFUSED" }) }); }, ...activateOptions });
   const last = (key) => updates.get(key)?.at(-1);
   // 等后台的刷新（设置变化后的重新配置、定时器触发的那一轮）跑完
   const settle = async () => { for (let i = 0; i < 6; i++) await new Promise((resolve) => setImmediate(resolve)); };
@@ -134,6 +134,7 @@ async function setup(t, { version = "4.2.1", locale = "zh-CN", visible = ["sess-
   const settleUpdate = async () => { for (let i = 0; i < 4; i++) { await new Promise((resolve) => setTimeout(resolve, 5)); await settle(); } };
   return {
     ctx, updates, warnings, infos, commands, views, opened, settingsUpdates, contexts, contextInputs, modelCalls, handlers, values, calls, intervals, last, settle, settleUpdate,
+    checkPeakRule: () => handles.checkPeakRule(),
     generate: (sessionId, phase, rate, extra = {}) => handlers.generate({
       sessionId, workspace: "ws", requestId: extra.requestId ?? "req-1", model: extra.model ?? { providerId: "deepseek", modelId: "deepseek-chat" },
       phase, outputTokensPerSecond: rate, ...extra,
@@ -606,6 +607,51 @@ test("the dashboard header gets the current seat and model instead of a session 
   const bare = await setup(t, { fx: seededDb(), respond, context: { "sess-a": { providerId: "unknown-provider", modelId: "m-1" } }, models: [] });
   const unknown = await bare.tools().snapshot.run({}, { view: { sessionId: "sess-a" } });
   assert.deepEqual([unknown.seat, unknown.model], [null, "m-1"]);
+});
+
+test("the extension verifies the peak-hour rule against the official docs in the background and follows them when they change", async (t) => {
+  // 2027-01-01：官方改高峰时段只改文档，不会通知任何人。扩展端启动 10 分钟后核对一次、之后每 24 小时；
+  // 文档变了 → 按文档算高峰、面板提醒；认不出来 → 提醒；拉不到 → 安静只记日志。
+  const clock = { at: Date.parse("2027-01-04T07:00:00Z") }; // 周一 15:00 北京：内置规则下是高峰
+  const official = "<p>高峰时段：每周一至周五的 14:00～18:00 （UTC+8）。</p>";
+  const moved = "<p>高峰时段：每周一至周五的 16:00～19:00 （UTC+8）。</p>";
+  let page = official;
+  const fetches = [];
+  const peakFetchPage = async (url) => { fetches.push(url); return { status: 200, body: page }; };
+  const h = await setup(t, { fx: seededDb(), respond: (url) => (url.includes("bigmodel") ? glmOne : null), settings: { bigmodelApiKey: "manual-glm" }, context: { "sess-a": GLM },
+    activateOptions: { now: () => clock.at, firstPeakCheckMs: 5, peakFetchPage } });
+  // 首次核对在启动几毫秒后：等它跑完（不靠固定时长，机器忙时不稳）。文档和内置一致 → same，带上规则的说法；只请求了文档页
+  const waitChecked = async (h) => { for (let i = 0; i < 100 && !(await h.tools().quota.run({}, { view: { sessionId: "sess-a" } })).peakRule; i++) await new Promise((resolve) => setTimeout(resolve, 5)); await h.settle(); };
+  await waitChecked(h);
+  let quota = await h.tools().quota.run({}, { view: { sessionId: "sess-a" } });
+  assert.deepEqual([quota.glmPeak, quota.peakRule.status, quota.peakRule.rule, quota.peakRule.ruleEn], [true, "same", "周一至周五 14:00–18:00（UTC+8）", "Mon–Fri 14:00–18:00 (UTC+8)"]);
+  assert.deepEqual(fetches, ["https://docs.bigmodel.cn/cn/coding-plan/team"]);
+  assert.equal(h.infos.some((message) => /peak-hour rule/.test(message)), false);
+  // 文档改了（16:00 起）：再次核对后 15:00 不再是高峰，说法按文档写，日志记一条
+  page = moved;
+  await h.checkPeakRule();
+  await h.settle();
+  quota = await h.tools().quota.run({}, { view: { sessionId: "sess-a" } });
+  assert.deepEqual([quota.glmPeak, quota.peakRule.status, quota.peakRule.rule], [false, "changed", "周一至周五 16:00–19:00（UTC+8）"]);
+  assert.match(h.infos.at(-1), /peak-hour rule changed \(高峰时段：每周一至周五的 16:00～19:00 （UTC\+8）。\)/);
+  // 认不出来：提醒、退回内置规则
+  page = "<p>高峰时段：以官网公告为准。</p>";
+  await h.checkPeakRule();
+  await h.settle();
+  quota = await h.tools().quota.run({}, { view: { sessionId: "sess-a" } });
+  assert.deepEqual([quota.glmPeak, quota.peakRule.status, quota.peakRule.rule], [true, "unparsed", "周一至周五 14:00–18:00（UTC+8）"]);
+  assert.match(h.infos.at(-1), /peak-hour rule unparsed/);
+  // 拉不到：安静——结果不变（还是上一次的），只记一条警告
+  const before = h.warnings.length;
+  await h.tools().quota.run({}, { view: { sessionId: "sess-a" } });
+  const failing = await setup(t, { fx: seededDb(), settings: { bigmodelApiKey: "manual-glm" }, context: { "sess-a": GLM }, activateOptions: { now: () => clock.at, firstPeakCheckMs: 5, peakFetchPage: async () => { throw Object.assign(new Error("refused"), { code: "ECONNREFUSED" }); } } });
+  // 拉不到的时候 peakRule 一直是 null，等不到；这里等固定的几十毫秒让首次核对有时间跑（并失败）
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  await failing.settle();
+  quota = await failing.tools().quota.run({}, { view: { sessionId: "sess-a" } });
+  assert.deepEqual([quota.glmPeak, quota.peakRule], [true, null]);
+  assert.equal(failing.warnings.filter((message) => /peak rule/.test(message)).length, 1);
+  assert.equal(h.warnings.length, before);
 });
 
 // ── 有新版本时提醒 ──
